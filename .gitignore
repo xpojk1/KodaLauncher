@@ -1,0 +1,25 @@
+﻿# Entorno Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Archivos locales de Minecraft
+.minecraft/
+
+# Descargas y datos temporales de pruebas
+_lib_downloads/
+_test_3c_online_objects/
+
+# Archivos temporales
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+
+data/profiles.json
+data/instances/
+
+diagnostic_report.txt
+test_output.txt

@@ -29,3 +29,6 @@ runtime/
 
 # Tokens locales de cuentas Microsoft
 data/accounts.json
+
+# Preferencias locales de UI
+data/launcher_config.json

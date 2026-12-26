@@ -1,6 +1,16 @@
 import customtkinter as ctk
 from datetime import datetime
-from app.core.profile_manager import ProfileManager
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+from app.core.profile_manager import ProfileManager, get_app_data_dir
+from app.services.auth_service import AuthError, AuthService
+from app.services.launch_service import LaunchError, prepare_and_build_command
+from app.services.launcher_settings import LauncherSettings
+from app.ui.home_view import render_home_view
+from app.ui.settings_view import render_settings_view
 
 
 class KodaLauncher(ctk.CTk):
@@ -23,8 +33,28 @@ class KodaLauncher(ctk.CTk):
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        # Gestor de perfiles
+        # Gestor de perfiles, configuracion y autenticacion
         self.profile_manager = ProfileManager()
+        self.launcher_settings = LauncherSettings()
+        self.auth_service = AuthService()
+        self.runtime_root = get_app_data_dir() / "runtime"
+        self.launch_state = {
+            "busy": False,
+            "running": False,
+            "proc": None,
+            "status": "Listo para jugar.",
+            "status_error": False,
+            "java_info": "",
+            "active_version": "",
+            "game_dir": None,
+            "log_path": None,
+            "log_offset": 0,
+            "log_lines": [],
+        }
+        self._home_widgets = None
+        self._manifest_versions = None
+        self._poll_job = None
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         # Panel lateral izquierdo (navegación)
         self.create_sidebar()
@@ -122,49 +152,11 @@ class KodaLauncher(ctk.CTk):
                 btn.configure(fg_color="transparent", text_color=("gray10", "gray90"))
 
     def show_home(self):
-        """Muestra la vista de Inicio."""
+        """Muestra la vista principal de lanzamiento."""
+        self._home_widgets = None
         self.clear_content()
         self.set_active_button(0)
-
-        # Texto de bienvenida
-        welcome_label = ctk.CTkLabel(
-            self.content_frame,
-            text="Bienvenido a KodaLauncher",
-            font=ctk.CTkFont(size=36, weight="bold"),
-            text_color=("gray10", "gray90")
-        )
-        welcome_label.grid(row=0, column=0, pady=(80, 16))
-
-        subtitle_label = ctk.CTkLabel(
-            self.content_frame,
-            text="Tu próxima aventura comienza aquí",
-            font=ctk.CTkFont(size=18),
-            text_color=("gray40", "gray60")
-        )
-        subtitle_label.grid(row=1, column=0, pady=(0, 40))
-
-        # Tarjeta informativa
-        info_card = ctk.CTkFrame(self.content_frame, corner_radius=16)
-        info_card.grid(row=2, column=0, pady=20, sticky="ew", padx=60)
-        info_card.grid_columnconfigure(0, weight=1)
-
-        info_title = ctk.CTkLabel(
-            info_card,
-            text="🚀  Comenzando",
-            font=ctk.CTkFont(size=18, weight="bold")
-        )
-        info_title.grid(row=0, column=0, padx=24, pady=(20, 8))
-
-        info_text = ctk.CTkLabel(
-            info_card,
-            text="Selecciona una opción en el panel lateral para comenzar:\n"
-                 "• Instalaciones: Gestiona tus versiones de Minecraft\n"
-                 "• Configuración: Personaliza tu experiencia",
-            font=ctk.CTkFont(size=13),
-            text_color=("gray40", "gray60"),
-            justify="left"
-        )
-        info_text.grid(row=1, column=0, padx=24, pady=(0, 20), sticky="w")
+        render_home_view(self)
 
     def show_installations(self):
         """Muestra el gestor de perfiles."""
@@ -751,32 +743,247 @@ class KodaLauncher(ctk.CTk):
         )
 
     def show_settings(self):
-        """Muestra la vista de Configuración (placeholder)."""
+        """Muestra la vista de Configuraci?n (Java y cuenta Microsoft)."""
+        self._home_widgets = None
         self.clear_content()
         self.set_active_button(2)
+        render_settings_view(self)
 
-        title = ctk.CTkLabel(
-            self.content_frame,
-            text="Configuración",
-            font=ctk.CTkFont(size=32, weight="bold")
-        )
-        title.grid(row=0, column=0, pady=(80, 16))
+    def _append_launch_log(self, line: str):
+        st = self.launch_state
+        st["log_lines"].append(line)
+        if len(st["log_lines"]) > 400:
+            st["log_lines"] = st["log_lines"][-400:]
+        w = self._home_widgets
+        if w and w.get("log_box") and w["log_box"].winfo_exists():
+            box = w["log_box"]
+            box.configure(state="normal")
+            box.insert("end", line + "\n")
+            box.see("end")
+            box.configure(state="disabled")
 
-        subtitle = ctk.CTkLabel(
-            self.content_frame,
-            text="Personaliza tu experiencia",
-            font=ctk.CTkFont(size=16),
-            text_color=("gray40", "gray60")
-        )
-        subtitle.grid(row=1, column=0, pady=(0, 40))
+    def _set_launch_status(self, message: str, error: bool = False, java_info: str | None = None):
+        st = self.launch_state
+        st["status"] = message
+        st["status_error"] = error
+        if java_info is not None:
+            st["java_info"] = java_info
+        w = self._home_widgets
+        if not w:
+            return
+        lbl = w.get("status_label")
+        if lbl and lbl.winfo_exists():
+            lbl.configure(
+                text=message,
+                text_color=("#c0392b", "#e74c3c") if error else ("gray30", "gray75"),
+            )
+        jlbl = w.get("java_label")
+        if jlbl and jlbl.winfo_exists() and java_info is not None:
+            jlbl.configure(text=java_info or "Java: selecci?n autom?tica al iniciar")
 
-        coming_soon = ctk.CTkLabel(
-            self.content_frame,
-            text="🛠️  Próximamente...",
-            font=ctk.CTkFont(size=20),
-            text_color=("gray50", "gray50")
-        )
-        coming_soon.grid(row=2, column=0, pady=40)
+    def _sync_launch_buttons(self):
+        w = self._home_widgets
+        if not w:
+            return
+        play_btn = w.get("play_btn")
+        if not play_btn or not play_btn.winfo_exists():
+            return
+        st = self.launch_state
+        if st["busy"]:
+            play_btn.configure(
+                state="disabled",
+                text="Preparando...",
+                fg_color=("#2980b9", "#1f6aa5"),
+                hover_color=("#2471a3", "#1a5a8a"),
+            )
+        elif st["running"]:
+            play_btn.configure(
+                state="normal",
+                text="?  Detener juego",
+                fg_color=("#c0392b", "#a93226"),
+                hover_color=("#a93226", "#922b21"),
+            )
+        else:
+            play_btn.configure(
+                state="normal",
+                text="?  Jugar",
+                fg_color=("#27ae60", "#219653"),
+                hover_color=("#229954", "#1e8449"),
+            )
+
+    def start_minecraft_launch(
+        self,
+        *,
+        version_id: str,
+        username: str,
+        max_memory_mb: int,
+        resolution: tuple[int, int] | None,
+        game_dir: Path | None,
+    ):
+        st = self.launch_state
+        if st["busy"] or st["running"]:
+            return
+        st["busy"] = True
+        st["active_version"] = version_id
+        st["game_dir"] = game_dir
+        st["log_lines"] = []
+        w = self._home_widgets
+        if w and w.get("log_box") and w["log_box"].winfo_exists():
+            w["log_box"].configure(state="normal")
+            w["log_box"].delete("1.0", "end")
+            w["log_box"].configure(state="disabled")
+        self._sync_launch_buttons()
+        self._set_launch_status(f"Preparando Minecraft {version_id}...", java_info="Java: detectando...")
+        self._append_launch_log(f"[Koda] Preparando versi?n {version_id} ({max_memory_mb} MB RAM)...")
+
+        def worker():
+            t0 = time.time()
+            try:
+                auth_kwargs = {"username": username or "KodaPlayer"}
+                active_acc = self.auth_service.get_active_account()
+                if active_acc is not None:
+                    try:
+                        valid_acc = self.auth_service.ensure_valid_session(active_acc.uuid)
+                        auth_kwargs = self.auth_service.to_launch_kwargs(valid_acc)
+                        self.after(0, lambda u=valid_acc.username: self._append_launch_log(f"[Koda] Sesi?n Microsoft verificada: {u}"))
+                    except AuthError as ae:
+                        self.after(0, lambda e=ae: self._append_launch_log(f"[Koda] Aviso auth Microsoft: {e}. Usando modo prueba local."))
+
+                plan = prepare_and_build_command(
+                    version_id,
+                    runtime_root=self.runtime_root,
+                    game_dir=game_dir,
+                    max_memory_mb=max_memory_mb,
+                    resolution=resolution,
+                    **auth_kwargs,
+                )
+                dt = time.time() - t0
+                comp = f" ({plan.java_runtime.component})" if plan.java_runtime.component else ""
+                bits = "64-bit" if plan.java_runtime.is_64bit else "32-bit"
+                jinfo = f"Java {plan.java_runtime.major} ({plan.java_runtime.version_str}) [{bits}]{comp}"
+                self.after(0, lambda: self._set_launch_status(f"Iniciando Minecraft {version_id}...", java_info=jinfo))
+                self.after(0, lambda: self._append_launch_log(
+                    f"[Koda] Listo en {dt:.1f}s | {jinfo} | CP={plan.classpath_count} | Nativos={plan.extracted_natives}"
+                ))
+                self.after(0, lambda: self._append_launch_log(f"[Koda] Carpeta del juego: {plan.game_dir}"))
+
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                log_path = self.runtime_root / "logs" / f"launch_{version_id}_{stamp}.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(log_path, "w", encoding="utf-8", errors="replace") as lf:
+                    proc = subprocess.Popen(
+                        plan.command,
+                        cwd=str(plan.game_dir),
+                        env=plan.env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=lf,
+                        stderr=subprocess.STDOUT,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                self.after(0, lambda p=proc, gd=plan.game_dir, lp=log_path: self._on_launch_started(version_id, p, gd, lp))
+            except (LaunchError, Exception) as exc:
+                msg = str(exc)
+                self.after(0, lambda m=msg: self._on_launch_failed(m))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_launch_started(self, version_id: str, proc, game_dir: Path, log_path: Path):
+        st = self.launch_state
+        st["busy"] = False
+        st["running"] = True
+        st["proc"] = proc
+        st["game_dir"] = game_dir
+        st["log_path"] = log_path
+        st["log_offset"] = 0
+        self._sync_launch_buttons()
+        self._set_launch_status(f"Minecraft {version_id} en ejecuci?n (PID {proc.pid})")
+        self._append_launch_log(f"[Koda] Proceso iniciado (PID {proc.pid}). Esperando salida del juego...")
+        self._schedule_process_poll()
+
+    def _on_launch_failed(self, msg: str):
+        st = self.launch_state
+        st["busy"] = False
+        st["running"] = False
+        st["proc"] = None
+        self._sync_launch_buttons()
+        self._set_launch_status(f"Error: {msg}", error=True)
+        self._append_launch_log(f"[ERROR] {msg}")
+
+    def _tail_log_file(self):
+        st = self.launch_state
+        lp = st.get("log_path")
+        if not lp or not Path(lp).is_file():
+            return
+        try:
+            with open(lp, "rb") as f:
+                f.seek(st["log_offset"])
+                chunk = f.read()
+                st["log_offset"] = f.tell()
+            if chunk:
+                text = chunk.decode("utf-8", errors="replace")
+                for line in text.splitlines():
+                    self._append_launch_log(line)
+        except OSError:
+            pass
+
+    def _schedule_process_poll(self):
+        if self._poll_job:
+            try:
+                self.after_cancel(self._poll_job)
+            except Exception:
+                pass
+        self._poll_job = self.after(300, self._poll_process)
+
+    def _poll_process(self):
+        self._poll_job = None
+        st = self.launch_state
+        proc = st.get("proc")
+        self._tail_log_file()
+        if proc is None:
+            return
+        rc = proc.poll()
+        if rc is None:
+            self._schedule_process_poll()
+            return
+        st["running"] = False
+        st["proc"] = None
+        self._sync_launch_buttons()
+        if rc == 0:
+            self._set_launch_status(f"Minecraft {st['active_version']} se cerr? normalmente (c?digo 0).")
+            self._append_launch_log("[Koda] Proceso finalizado (c?digo 0).")
+        else:
+            self._set_launch_status(f"Minecraft {st['active_version']} sali? con c?digo {rc}.", error=True)
+            self._append_launch_log(f"[Koda] Proceso finalizado con c?digo {rc}.")
+
+    def stop_minecraft(self):
+        proc = self.launch_state.get("proc")
+        if proc and proc.poll() is None:
+            self._append_launch_log("[Koda] Deteniendo proceso de Minecraft...")
+            try:
+                proc.terminate()
+            except OSError as exc:
+                self._append_launch_log(f"[ERROR] No se pudo terminar: {exc}")
+
+    def open_game_dir(self, path: Path | None = None):
+        target = path or self.launch_state.get("game_dir")
+        if not target:
+            selected = self.profile_manager.get_selected_profile()
+            if selected and selected.get("instance_dir"):
+                target = Path(selected["instance_dir"])
+            else:
+                target = self.runtime_root / "instances"
+        target = Path(target)
+        target.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(str(target))
+
+    def _on_close(self):
+        if self._poll_job:
+            try:
+                self.after_cancel(self._poll_job)
+            except Exception:
+                pass
+        self.destroy()
 
 
 def main():

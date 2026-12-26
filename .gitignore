@@ -23,3 +23,6 @@ data/instances/
 
 diagnostic_report.txt
 test_output.txt
+
+# Runtime local descargado por launch_service
+runtime/

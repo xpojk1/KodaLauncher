@@ -59,6 +59,7 @@ class VersionDetails:
     authenticationUrl: Optional[str]
     logging: Optional[Dict[str, Any]]
     downloads: Optional[Dict[str, Any]]
+    arguments: Optional[Dict[str, Any]] = None  # dict crudo Mojang 1.13+ (game/jvm/default-user-jvm)
 
 
 @dataclass(frozen=True)
@@ -213,18 +214,44 @@ class VersionDetailsService:
         # UUID (vacío para versiones nuevas; algunos tienen uuid)
         uuid = raw.get("uuid", "") or ""
 
-        # MinecraftArguments: se prefiere el campo moderno,
-        # pero se intenta 'arguments' como fallback para versiones antiguas.
-        minecraft_args = raw.get("minecraftArguments") or raw.get("arguments")
-        if not isinstance(minecraft_args, str) or not minecraft_args.strip():
-            raise ManifestServiceError(
-                f"Versión '{version_id}': 'minecraftArguments'/'arguments' es obligatorio y debe ser string"
-            )
-
-        # JVM Arguments
+        # Argumentos: soporta formato legacy ('minecraftArguments' string)
+        # y formato moderno 1.13+ ('arguments' dict con listas 'game'/'jvm').
+        raw_mc_args = raw.get("minecraftArguments")
+        raw_arguments = raw.get("arguments")
+        arguments_data: Optional[Dict[str, Any]] = None
+        minecraft_args = ""
         jvm_args = raw.get("jvmArguments", "")
         if not isinstance(jvm_args, str):
             jvm_args = ""
+
+        if isinstance(raw_mc_args, str) and raw_mc_args.strip():
+            minecraft_args = raw_mc_args
+            if isinstance(raw_arguments, dict):
+                arguments_data = raw_arguments
+        elif isinstance(raw_arguments, dict):
+            game_list = raw_arguments.get("game")
+            if not isinstance(game_list, list) or not game_list:
+                raise ManifestServiceError(
+                    f"Versión '{version_id}': 'arguments.game' debe ser una lista no vacía"
+                )
+            arguments_data = raw_arguments
+            # Resumen plano solo con tokens string incondicionales para compatibilidad;
+            # el motor de lanzamiento debe evaluar 'arguments' con sus reglas.
+            plain_game = [item for item in game_list if isinstance(item, str)]
+            minecraft_args = " ".join(plain_game)
+            if not minecraft_args.strip():
+                raise ManifestServiceError(
+                    f"Versión '{version_id}': 'arguments.game' no contiene argumentos base válidos"
+                )
+            if not jvm_args:
+                jvm_list = raw_arguments.get("jvm")
+                if isinstance(jvm_list, list):
+                    plain_jvm = [item for item in jvm_list if isinstance(item, str)]
+                    jvm_args = " ".join(plain_jvm)
+        else:
+            raise ManifestServiceError(
+                f"Versión '{version_id}': falta 'minecraftArguments' (string) o 'arguments' (dict con lista 'game')"
+            )
 
         # Main class
         main_class = raw.get("mainClass", "net.minecraft.client.main.Main")
@@ -338,6 +365,7 @@ class VersionDetailsService:
             authenticationUrl=authentication_url,
             logging=logging_data,
             downloads=downloads,
+            arguments=arguments_data,
         )
 
     def _parse_version_summary(

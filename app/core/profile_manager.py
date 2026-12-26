@@ -178,6 +178,54 @@ class ProfileManager:
         """
         return self._try_save(self._save_data())
 
+    def recover_corrupted_file(self) -> tuple[Optional[Path], Optional[str]]:
+        """
+        Recupera de forma segura un profiles.json corrupto o vacío.
+
+        Respalda el archivo dañado en la misma carpeta, crea un profiles.json
+        limpio de forma atómica y solo entonces limpia _load_error para
+        desbloquear el guardado.
+
+        Returns:
+            (backup_path, None) si se recuperó (backup_path es None si no existía).
+            (None, error_msg) si no había error de carga o falló respaldo/escritura.
+        """
+        if self._load_error is None:
+            return None, "No hay ningún error de carga pendiente por recuperar."
+
+        import shutil
+        from datetime import datetime
+
+        backup_path: Optional[Path] = None
+        if self.profiles_path.exists():
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            backup_path = self.profiles_path.with_name(
+                f"{self.profiles_path.stem}.corrupt-{ts}{self.profiles_path.suffix}"
+            )
+            try:
+                shutil.copy2(self.profiles_path, backup_path)
+            except OSError as e:
+                return None, f"No se pudo respaldar {self.profiles_path}: {e}"
+
+        empty_data = {"profiles": [], "selected_profile_id": None}
+        temp_path = self.profiles_path.with_suffix(".tmp")
+        try:
+            self.profiles_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(empty_data, f, indent=2, ensure_ascii=False)
+            temp_path.replace(self.profiles_path)
+        except OSError as e:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None, f"No se pudo recrear {self.profiles_path}: {e}"
+
+        self._profiles = []
+        self._selected_profile_id = None
+        self._load_error = None
+        return backup_path, None
+
     def create_profile(self, name: str) -> tuple[Optional[dict], Optional[str]]:
         """
         Crea un nuevo perfil con el nombre dado.

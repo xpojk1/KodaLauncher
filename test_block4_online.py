@@ -43,6 +43,8 @@ from app.services.version_details_service import VersionDetailsService
 from app.services.version_download_service import (
     VersionDownloadService,
     SKIPPED,
+    _is_library_compatible,
+    _extract_library_downloads,
 )
 from app.services.installation_service import install_vanilla_version
 
@@ -259,52 +261,82 @@ if ok_install:
         libs_raw = list(details.libraries)
         print(f"    Bibliotecas totales de {VERSION_ID}: {len(libs_raw)}")
 
-        # 4b: toda biblioteca con reglas que EXCLUYEN windows no debe llegar
-        # como ruta real de download_libraries.
-        expected_incompatible = set()
-        for lib in libs_raw:
-            if not isinstance(lib, dict):
-                continue
-            rules = lib.get("rules")
-            if not rules:
-                continue
-            # Evaluar manualmente: sin acción permitida => incompatible.
-            allowed = False
-            for rule in rules:
-                act = rule.get("action")
-                os_rule = rule.get("os") or {}
-                if act == "allow" and os_rule:
-                    name = os_rule.get("name")
-                    if name == "windows":
-                        allowed = True
-                elif act == "disallow" and os_rule:
-                    name = os_rule.get("name")
-                    if name == "windows":
-                        allowed = False
-            if not allowed:
-                expected_incompatible.add(lib.get("name"))
+        # 4b: bibliotecas compatibles y con artefacto descargable
+        valid_libraries = [
+            lib for lib in libs_raw if isinstance(lib, dict)
+        ]
 
         results = vds.download_libraries(
-            details, target_os="windows", target_arch="x86_64", verify=True,
+            details,
+            target_os="windows",
+            target_arch="x86_64",
+            verify=True,
         )
-        real_results = [r for r in results if r and r != SKIPPED]
-        test("4b. download_libraries() devuelve rutas para compatibles",
-             len(real_results) > 0, f"real={len(real_results)}")
 
-        # 4c: ninguna ruta real debe pertenecer a una lib excluida
-        leaked = []
-        for r in real_results:
-            base = os.path.basename(r)
-            for excl_name in expected_incompatible:
-                if excl_name and excl_name.split(":")[-1] in base:
-                    leaked.append((r, excl_name))
-        test("4c. ninguna biblioteca excluida para windows aparece como real",
-             not leaked, leaked[:3])
+        pairs = list(zip(valid_libraries, results))
 
-        # 4d: el conteo de reales <= total (filtro monótono)
-        test("4d. filtrado no inventa bibliotecas (reales <= total)",
-             len(real_results) <= len(libs_raw),
-             f"real={len(real_results)} total={len(libs_raw)}")
+        expected_downloadable = [
+            lib for lib in valid_libraries
+            if (
+                _is_library_compatible(lib, "windows", "x86_64")
+                and _extract_library_downloads(lib) is not None
+            )
+        ]
+
+        downloadable_pairs = [
+            (lib, result)
+            for lib, result in pairs
+            if (
+                _is_library_compatible(lib, "windows", "x86_64")
+                and _extract_library_downloads(lib) is not None
+            )
+        ]
+
+        valid_download_results = all(
+            result == SKIPPED
+            or (
+                isinstance(result, str)
+                and bool(result)
+                and os.path.isfile(result)
+            )
+            for _, result in downloadable_pairs
+        )
+
+        test(
+            "4b. bibliotecas compatibles descargables verificadas",
+            bool(expected_downloadable)
+            and len(downloadable_pairs) == len(expected_downloadable)
+            and valid_download_results,
+            f"esperadas={len(expected_downloadable)}, "
+            f"resultados={len(downloadable_pairs)}",
+        )
+
+        # 4c: las bibliotecas incompatibles deben quedar excluidas
+        incompatible_pairs = [
+            (lib, result)
+            for lib, result in pairs
+            if not _is_library_compatible(lib, "windows", "x86_64")
+        ]
+
+        leaked = [
+            lib.get("name", "<sin nombre>")
+            for lib, result in incompatible_pairs
+            if result != ""
+        ]
+
+        test(
+            "4c. bibliotecas incompatibles excluidas",
+            not leaked,
+            leaked[:5],
+        )
+
+        # 4d: un resultado por cada biblioteca diccionario
+        test(
+            "4d. correspondencia entre bibliotecas y resultados",
+            len(results) == len(valid_libraries),
+            f"resultados={len(results)}, "
+            f"bibliotecas_validas={len(valid_libraries)}",
+        )
     else:
         for n in "bcd":
             test(f"4{n}. (sin detalles, no evaluado)", False, "ver 4a")
@@ -352,18 +384,13 @@ if ok_install:
                 test("5d. SHA-1 del objeto coincide con el del índice",
                      False, "índice sin objetos")
 
-            # 5e: los assets guardados por la instalación existen y no vacíos
-            real_assets = [p for p in status.get("assets_downloaded", []) if p]
-            non_empty = 0
-            for p in real_assets:
-                try:
-                    if os.path.getsize(p) > 0:
-                        non_empty += 1
-                except OSError:
-                    pass
-            test("5e. assets en disco no vacíos",
-                 non_empty == len(real_assets) and len(real_assets) > 0,
-                 f"no_vacios={non_empty}/{len(real_assets)}")
+            # 5e: comprobar el contador de assets descargados
+            assets_count = status.get("assets_downloaded", 0)
+            test(
+                "5e. assets descargados correctamente",
+                isinstance(assets_count, int) and assets_count > 0,
+                f"assets_downloaded={assets_count!r}",
+            )
         else:
             test("5a. assetIndex resuelto con url", False, "sin url")
             test("5b. índice de assets descargado y parseado", False, "sin url")

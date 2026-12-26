@@ -289,6 +289,52 @@ def _extract_library_downloads(lib):
     return None
 
 
+def _extract_native_download(lib, target_os="windows", target_arch="x86_64"):
+    """Extrae la descarga nativa (downloads.classifiers) usando lib['natives'].
+
+    Retorna (url, filename, sha1, size) o None si no aplica.
+    """
+    downloads = lib.get("downloads")
+    natives = lib.get("natives")
+    if not isinstance(downloads, dict) or not isinstance(natives, dict):
+        return None
+
+    classifiers = downloads.get("classifiers")
+    if not isinstance(classifiers, dict):
+        return None
+
+    # Mojang usa 'osx' en lugar de 'macos'
+    os_keys = ("osx", "macos") if target_os == "macos" else (target_os,)
+    classifier_key = None
+    for k in os_keys:
+        if k in natives:
+            classifier_key = natives[k]
+            break
+
+    if not isinstance(classifier_key, str) or not classifier_key:
+        return None
+
+    # Resolver ${arch} en manifiestos antiguos (ej. 'natives-windows-${arch}')
+    if "${arch}" in classifier_key:
+        arch_bits = "32" if target_arch in ("x86", "i386", "i686", "32") else "64"
+        classifier_key = classifier_key.replace("${arch}", arch_bits)
+
+    cfg = classifiers.get(classifier_key)
+    if not isinstance(cfg, dict):
+        return None
+
+    url = cfg.get("url")
+    if not url:
+        return None
+
+    sha1 = cfg.get("sha1")
+    size = cfg.get("size")
+    filename = url.split("/")[-1]
+    if not filename.endswith(".jar"):
+        filename = filename + ".jar"
+    return (url, filename, sha1, size)
+
+
 # --- Clase principal ---------------------------------------------------------
 
 class VersionDownloadService:
@@ -450,70 +496,66 @@ class VersionDownloadService:
                 results.append("")
                 continue
 
-            # Extraer información de descarga
+            # Extraer descarga principal (artifact) y nativa (classifiers)
+            downloads_to_fetch = []
             dl_info = _extract_library_downloads(lib)
-            if dl_info is None:
-                # Biblioteca sin downloads directos (puede tener reglas/nativas)
-                # o con reglas que ya pasamos; agregar nombre por ahora
+            if dl_info is not None:
+                downloads_to_fetch.append(dl_info)
+            native_info = _extract_native_download(lib, target_os, target_arch)
+            if native_info is not None:
+                downloads_to_fetch.append(native_info)
+
+            if not downloads_to_fetch:
                 results.append("")
                 continue
 
-            url, filename, sha1, size = dl_info
-
-            # Determinar ruta de destino para la biblioteca
             safe_name = lib_name.replace(":", "_").replace("/", "_").replace("-", "_")
             if self._base_dir:
                 lib_dir = os.path.join(self._base_dir, safe_name)
             else:
                 lib_dir = os.path.join(os.getcwd(), "_lib_downloads", safe_name)
 
-            dest = os.path.join(lib_dir, filename)
+            for url, filename, sha1, size in downloads_to_fetch:
+                dest = os.path.join(lib_dir, filename)
 
-            # Si el archivo ya existe y está verificado, saltar
-            if os.path.exists(dest):
-                if not verify or _verify_file(dest, sha1, size):
-                    results.append(SKIPPED)
-                    continue
+                # Si el archivo ya existe y está verificado, saltar
+                if os.path.exists(dest):
+                    if not verify or _verify_file(dest, sha1, size):
+                        results.append(SKIPPED)
+                        continue
 
-            # Descargar a temporal
-            temp_dir = os.path.dirname(dest)
-            temp_path = _download_to_temp(url, self._timeout, temp_dir)
+                # Descargar a temporal
+                temp_dir = os.path.dirname(dest)
+                temp_path = _download_to_temp(url, self._timeout, temp_dir)
 
-            # Verificar temporal antes de sustituir
-            temp_verified = _verify_file(temp_path, sha1, size)
-
-            # Sustitución atómica
-            try:
-                _ensure_dir(dest)
-                os.replace(temp_path, dest)
-            except OSError as e:
+                # Sustitución atómica
                 try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-                raise ManifestServiceError(
-                    "Error al sustituir biblioteca %s: %s" % (dest, e)
-                ) from e
-
-            # Verificar integridad definitiva
-            if verify:
-                ok = _verify_file(dest, sha1, size)
-                if not ok:
+                    _ensure_dir(dest)
+                    os.replace(temp_path, dest)
+                except OSError as e:
                     try:
-                        os.remove(dest)
-                    except OSError:
-                        pass
-                    try:
-                        os.replace(temp_path, dest)
+                        os.remove(temp_path)
                     except OSError:
                         pass
                     raise ManifestServiceError(
-                        "Fallo verificación de integridad de biblioteca "
-                        "'%s' para versión '%s'"
-                        % (lib_name, version.id)
-                    )
+                        "Error al sustituir biblioteca %s: %s" % (dest, e)
+                    ) from e
 
-            results.append(dest)
+                # Verificar integridad definitiva
+                if verify:
+                    ok = _verify_file(dest, sha1, size)
+                    if not ok:
+                        try:
+                            os.remove(dest)
+                        except OSError:
+                            pass
+                        raise ManifestServiceError(
+                            "Fallo verificación de integridad de biblioteca "
+                            "'%s' para versión '%s'"
+                            % (lib_name, version.id)
+                        )
+
+                results.append(dest)
 
         return tuple(results)
 
@@ -533,34 +575,29 @@ class VersionDownloadService:
             return results[0]
         return results[0]
 
-    def download_assets(self, version, verify=True):
+    def download_assets(self, version, verify=True, max_workers=8):
         """Descarga y valida los assets de una versión de Minecraft.
 
-        Obtiene el índice de assets desde VersionDetails.assetIndex,
-        descarga y valida el JSON del índice, e instala los objetos
-        objetos en la estructura esperada por Minecraft.
-
-        Args:
-            version: VersionDetails con los metadatos (debe tener assetIndex).
-            verify: Si True, verificar SHA-1 y tamaño después de descargar.
-
-        Returns:
-            Tupla de rutas de assets descargados (o SKIPPED si ya existía).
+        Usa descargas concurrentes con conexiones HTTPS persistentes,
+        deduplica por hash SHA-1 y verifica integridad antes de sustituir.
         """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import http.client
+        import threading
+        import urllib.parse
+
         asset_index = version.assetIndex
         if not asset_index:
             raise ManifestServiceError(
                 "Versión '%s': no hay índice de assets disponible" % version.id
             )
 
-        # URL del índice de assets
         asset_url = asset_index.get("url")
         if not asset_url:
             raise ManifestServiceError(
                 "Versión '%s': URL de índice de assets ausente" % version.id
             )
 
-        # Descargar JSON del índice de assets
         try:
             with urllib.request.urlopen(asset_url, timeout=self._timeout) as resp:
                 asset_data = json.loads(resp.read().decode("utf-8"))
@@ -581,7 +618,6 @@ class VersionDownloadService:
                 "Error de red al descargar índice de assets %s: %s" % (asset_url, e)
             ) from e
 
-        # Validar estructura del índice
         if not isinstance(asset_data, dict):
             raise ManifestServiceError(
                 "Respuesta inesperada de índice de assets: se esperaba un objeto JSON"
@@ -593,18 +629,16 @@ class VersionDownloadService:
                 "Índice de assets '%s': no se encontraron objetos" % asset_url
             )
 
-        # Directorio base de assets de Minecraft
-        # Estructura: .minecraft/assets/objects/<first2>/<rest>
         if self._base_dir:
             assets_base = self._base_dir
         else:
             assets_base = os.path.join(os.getcwd(), ".minecraft", "assets", "objects")
 
-        # Crear directorio base si no existe
-        if not os.path.exists(assets_base):
-            os.makedirs(assets_base, exist_ok=True)
+        os.makedirs(assets_base, exist_ok=True)
 
-        results = list()
+        results = []
+        seen_hashes = set()
+        to_download = []
 
         for obj_name, obj_data in objects.items():
             if not isinstance(obj_data, dict):
@@ -612,96 +646,126 @@ class VersionDownloadService:
 
             obj_hash = obj_data.get("hash")
             obj_size = obj_data.get("size")
-
-            if not obj_hash:
+            if not isinstance(obj_hash, str) or not obj_hash:
                 continue
 
-            # Minecraft almacena objetos en: <first2>/<rest>
-            # Ejemplo: hash "aabcddee..." -> directorio "aa", archivo "bcddee..."
-            obj_dir = obj_hash[:2].lower()
-            obj_file = obj_hash[2:].lower()
-            obj_dir_path = os.path.join(assets_base, obj_dir)
-            obj_path = os.path.join(obj_dir_path, obj_hash.lower())
+            h_lower = obj_hash.lower()
+            if h_lower in seen_hashes:
+                results.append(SKIPPED)
+                continue
+            seen_hashes.add(h_lower)
 
-            # Si el archivo ya existe y está verificado, saltar
+            obj_dir_path = os.path.join(assets_base, h_lower[:2])
+            obj_path = os.path.join(obj_dir_path, h_lower)
+
             if os.path.exists(obj_path):
                 if not verify or _verify_file(obj_path, obj_hash, obj_size):
                     results.append(SKIPPED)
                     continue
-                # Si verification falló, continuar con re-descarte
 
-            # URL de descarga del objeto
-            # Endpoint dividido clásico: resources.download.minecraft.net/<first2>/<hash>
-            # (el endpoint de ruta plana piston-data.../v1/objects/<hash> fue
-            # eliminado por Mojang y devuelve 404 BlobNotFound)
-            obj_url = (
-                "https://resources.download.minecraft.net/"
-                + obj_hash[:2]
-                + "/"
-                + obj_hash
-            )
+            to_download.append((obj_name, obj_hash, h_lower, obj_size, obj_dir_path, obj_path))
 
-            # Descargar a archivo temporal primero
-            temp_dir = obj_dir_path
-            if not os.path.exists(temp_dir):
-                os.makedirs(temp_dir, exist_ok=True)
+        if not to_download:
+            return tuple(results)
 
-            url_hash = hashlib.sha1(obj_url.encode("utf-8")).hexdigest()[:16]
-            temp_name = "_temp_" + url_hash + ".download"
-            temp_path = os.path.join(temp_dir, temp_name)
+        host = "resources.download.minecraft.net"
+        thread_local = threading.local()
+        all_conns = []
+        conns_lock = threading.Lock()
+        cancel_event = threading.Event()
 
-            request = urllib.request.Request(
-                obj_url,
-                headers={"User-Agent": "KodaLauncher/1.0"},
-            )
+        def _get_conn():
+            conn = getattr(thread_local, "conn", None)
+            if conn is None:
+                conn = http.client.HTTPSConnection(host, timeout=self._timeout)
+                thread_local.conn = conn
+                with conns_lock:
+                    all_conns.append(conn)
+            return conn
+
+        def _reset_conn():
+            conn = getattr(thread_local, "conn", None)
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                thread_local.conn = None
+
+        def _fetch_one(item):
+            obj_name, obj_hash, h_lower, obj_size, obj_dir_path, obj_path = item
+            if cancel_event.is_set():
+                return None
+
+            path_part = "/" + obj_hash[:2] + "/" + obj_hash
+            obj_url = "https://" + host + path_part
+            data = None
+
+            for attempt in range(2):
+                try:
+                    conn = _get_conn()
+                    conn.request("GET", path_part, headers={"User-Agent": "KodaLauncher/1.0"})
+                    resp = conn.getresponse()
+                    status = resp.status
+                    body = resp.read()
+                    if status == 200:
+                        data = body
+                        break
+                    if status in (301, 302, 303, 307, 308):
+                        loc = resp.getheader("Location")
+                        if not loc:
+                            raise ManifestServiceError(
+                                "Error HTTP %d sin Location al descargar objeto %s" % (status, obj_url)
+                            )
+                        req = urllib.request.Request(
+                            urllib.parse.urljoin(obj_url, loc),
+                            headers={"User-Agent": "KodaLauncher/1.0"},
+                        )
+                        with urllib.request.urlopen(req, timeout=self._timeout) as r2:
+                            data = r2.read()
+                        break
+                    raise ManifestServiceError(
+                        "Error HTTP %d al descargar objeto %s" % (status, obj_url)
+                    )
+                except ManifestServiceError:
+                    raise
+                except (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout, OSError) as e:
+                    _reset_conn()
+                    if attempt == 0 and not cancel_event.is_set():
+                        continue
+                    raise ManifestServiceError(
+                        "Error de red al descargar objeto %s: %s" % (obj_url, e)
+                    ) from e
+
+            os.makedirs(obj_dir_path, exist_ok=True)
+            temp_name = "_temp_%s_%d.download" % (h_lower, threading.get_ident())
+            temp_path = os.path.join(obj_dir_path, temp_name)
 
             try:
-                with urllib.request.urlopen(request, timeout=self._timeout) as resp:
-                    data = resp.read()
-            except urllib.error.HTTPError as e:
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-                raise ManifestServiceError(
-                    "Error HTTP %d al descargar objeto %s" % (e.code, obj_url)
-                ) from e
-            except urllib.error.URLError as e:
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-                raise ManifestServiceError(
-                    "Error de conexión al descargar objeto %s: %s" % (obj_url, e.reason)
-                ) from e
-            except (socket.timeout, TimeoutError) as e:
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-                raise ManifestServiceError(
-                    "Timeout (%ds) al descargar objeto %s" % (self._timeout, obj_url)
-                ) from e
+                with open(temp_path, "wb") as f:
+                    f.write(data)
             except OSError as e:
                 try:
                     os.remove(temp_path)
                 except OSError:
                     pass
                 raise ManifestServiceError(
-                    "Error de red al descargar objeto %s: %s" % (obj_url, e)
+                    "Error al escribir asset temporal %s: %s" % (temp_path, e)
                 ) from e
 
-            # Escribir datos al archivo temporal
-            with open(temp_path, "wb") as f:
-                f.write(data)
+            # Verificar temporal ANTES de reemplazar el archivo definitivo
+            if verify and not _verify_file(temp_path, obj_hash, obj_size):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+                raise ManifestServiceError(
+                    "Fallo la verificación de integridad de asset '%s' para versión '%s'"
+                    % (obj_name, version.id)
+                )
 
-            # Verificar temporal antes de sustituir
-            temp_verified = _verify_file(temp_path, obj_hash, obj_size)
-
-            # Sustitución atómica
             try:
                 _ensure_dir(obj_path)
-                # Usar os.replace para sustituir atómicamente
                 os.replace(temp_path, obj_path)
             except OSError as e:
                 try:
@@ -712,26 +776,26 @@ class VersionDownloadService:
                     "Error al sustituir asset %s: %s" % (obj_path, e)
                 ) from e
 
-            # Verificar integridad del archivo definitivo
-            if verify:
-                ok = _verify_file(obj_path, obj_hash, obj_size)
-                if not ok:
-                    try:
-                        os.remove(obj_path)
-                    except OSError:
-                        pass
-                    # Intentar restaurar el temporal si era mejor
-                    try:
-                        os.replace(temp_path, obj_path)
-                    except OSError:
-                        pass
-                    raise ManifestServiceError(
-                        "Fallo la verificación de integridad de asset '%s' para "
-                        "versión '%s'"
-                        % (obj_name, version.id)
-                    )
+            return obj_path
 
-            results.append(obj_path)
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(to_download)))) as ex:
+                futures = [ex.submit(_fetch_one, item) for item in to_download]
+                try:
+                    for fut in as_completed(futures):
+                        res = fut.result()
+                        if res is not None:
+                            results.append(res)
+                except Exception:
+                    cancel_event.set()
+                    raise
+        finally:
+            with conns_lock:
+                for conn in all_conns:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
 
         return tuple(results)
 

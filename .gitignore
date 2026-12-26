@@ -26,3 +26,6 @@ test_output.txt
 
 # Runtime local descargado por launch_service
 runtime/
+
+# Tokens locales de cuentas Microsoft
+data/accounts.json

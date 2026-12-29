@@ -730,10 +730,53 @@ def render_home_view(app) -> None:
     )
     log_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
+    tb = log_box._textbox
+    tb.configure(
+        selectbackground="#3a404c",
+        selectforeground="#f0f2f5",
+        inactiveselectbackground="#2c313a",
+        highlightthickness=0,
+        exportselection=False,
+        insertwidth=0,
+        cursor="arrow",
+    )
+
+    def _clear_empty_selection(_event=None) -> None:
+        if not tb.winfo_exists() or not tb.tag_ranges("sel"):
+            return
+        try:
+            sel_txt = tb.get("sel.first", "sel.last")
+        except Exception:
+            return
+        if not sel_txt or not sel_txt.strip():
+            tb.tag_remove("sel", "1.0", "end")
+
+    def _block_if_empty(_event=None):
+        if not tb.winfo_exists():
+            return None
+        if not tb.get("1.0", "end-1c"):
+            tb.tag_remove("sel", "1.0", "end")
+            return "break"
+        return None
+
+    for ev in ("<Button-1>", "<B1-Motion>", "<Double-Button-1>", "<Triple-Button-1>"):
+        tb.bind(ev, _block_if_empty, add="+")
+    tb.bind("<<Selection>>", lambda _e: tb.after_idle(_clear_empty_selection), add="+")
+    tb.bind("<ButtonRelease-1>", lambda _e: tb.after_idle(_clear_empty_selection), add="+")
+    tb.bind("<FocusOut>", lambda _e: _clear_empty_selection(), add="+")
+
+    def _on_log_motion(_event=None) -> None:
+        if tb.winfo_exists():
+            tb.configure(cursor="xterm" if tb.get("1.0", "end-1c") else "arrow")
+
+    tb.bind("<Motion>", _on_log_motion, add="+")
+
     def clear_log() -> None:
         app.launch_state["log_lines"] = []
         log_box.configure(state="normal")
         log_box.delete("1.0", "end")
+        tb.tag_remove("sel", "1.0", "end")
+        tb.configure(cursor="arrow")
         log_box.configure(state="disabled")
 
     ctk.CTkButton(

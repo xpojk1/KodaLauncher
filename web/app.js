@@ -344,7 +344,7 @@ function bindSkinStageEvents() {
   }
 }
 
-async function syncSkinShowcase() {
+async function _origSyncSkinShowcase() {
   const box = $("skin-showcase");
   const active = state.boot && state.boot.active_account;
   const settings = (state.boot && state.boot.settings) || {};
@@ -438,7 +438,10 @@ function renderCustomSelect(container, { options, value, onChange, placeholder =
     container.innerHTML = `<div class="cselect-btn" style="opacity:.6;cursor:default">${escapeHtml(placeholder)}</div>`;
     return;
   }
-  const activeOpt = options.find((o) => o.value === value) || options[0];
+  const activeOpt =
+    options.find((o) => o.value === value && !o.disabled) ||
+    options.find((o) => !o.disabled) ||
+    options[0];
 
   const wrap = document.createElement("div");
   wrap.className = "cselect";
@@ -455,15 +458,20 @@ function renderCustomSelect(container, { options, value, onChange, placeholder =
   options.forEach((opt) => {
     const item = document.createElement("button");
     item.type = "button";
-    item.className = "cselect-opt" + (opt.value === activeOpt.value ? " active" : "");
+    const isAct = opt.value === activeOpt.value && !opt.disabled;
+    item.className = "cselect-opt" + (isAct ? " active" : "") + (opt.disabled ? " is-disabled" : "");
     item.textContent = opt.label;
-    item.addEventListener("click", (e) => {
-      e.stopPropagation();
-      menu.classList.add("hidden");
-      if (opt.value !== activeOpt.value) {
-        onChange(opt.value);
-      }
-    });
+    if (opt.disabled) {
+      item.disabled = true;
+    } else {
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.classList.add("hidden");
+        if (opt.value !== activeOpt.value) {
+          onChange(opt.value);
+        }
+      });
+    }
     menu.appendChild(item);
   });
 
@@ -479,12 +487,34 @@ function renderCustomSelect(container, { options, value, onChange, placeholder =
   container.appendChild(wrap);
 }
 
-function getEffectiveSource() {
+function _origGetEffectiveSource() {
   const b = state.boot;
   if (!b) return "koda";
   const hasMc = b.mc && b.mc.exists && b.mc.profiles.length > 0;
   if (b.settings.profile_source === "minecraft" && hasMc) return "minecraft";
   return "koda";
+}
+
+function getProfileRamInfo(source, profileId) {
+  const s = (state.boot && state.boot.settings) || {};
+  const globalMb = Math.max(512, parseInt(s.max_memory_mb, 10) || 4096);
+  const overrides = s.profile_ram_overrides || {};
+  const key = source === "minecraft" ? `mc:${profileId}` : `koda:${profileId}`;
+  const customMb = profileId ? parseInt(overrides[key], 10) : NaN;
+  if (!Number.isNaN(customMb) && customMb >= 512) {
+    return { custom: true, mb: customMb, globalMb };
+  }
+  return { custom: false, mb: globalMb, globalMb };
+}
+
+function getKodaLoaderInfo(profileId) {
+  const s = (state.boot && state.boot.settings) || {};
+  const map = s.profile_loaders || {};
+  const entry = profileId && map[profileId];
+  if (entry && entry.loader === "fabric") {
+    return { loader: "fabric", loader_version: entry.loader_version || "" };
+  }
+  return { loader: "vanilla", loader_version: "" };
 }
 
 function getSelectedMcProfile() {
@@ -494,21 +524,46 @@ function getSelectedMcProfile() {
   return profs.find((p) => p.raw_id === targetId) || profs[0];
 }
 
-function setView(view) {
+function setView(view, opts = {}) {
   state.activeView = view;
-  $("nav-home").classList.toggle("active", view === "home");
-  $("nav-installations").classList.toggle("active", view === "installations");
-  $("nav-settings").classList.toggle("active", view === "settings");
-  $("view-home").classList.toggle("active", view === "home");
-  $("view-installations").classList.toggle("active", view === "installations");
-  $("view-settings").classList.toggle("active", view === "settings");
-  if (view === "settings" && $("java-details").open) {
+  const navHome = $("nav-home");
+  const navMp = $("nav-modpacks");
+  const navSet = $("nav-settings");
+  if (navHome) navHome.classList.toggle("active", view === "home" || view === "instance");
+  if (navMp) navMp.classList.toggle("active", view === "modpacks");
+  if (navSet) navSet.classList.toggle("active", view === "settings");
+
+  const vHome = $("view-home");
+  const vInst = $("view-instance");
+  const vMp = $("view-modpacks");
+  const vSet = $("view-settings");
+  if (vHome) vHome.classList.toggle("active", view === "home");
+  if (vInst) vInst.classList.toggle("active", view === "instance");
+  if (vMp) vMp.classList.toggle("active", view === "modpacks");
+  if (vSet) vSet.classList.toggle("active", view === "settings");
+
+  if (view === "home") {
+    renderUnifiedHome();
+  } else if (view === "instance") {
+    renderInstanceView();
+  } else if (view === "modpacks") {
+    ensureModpacksInitialized();
+  } else if (view === "settings" && $("java-details") && $("java-details").open) {
     loadJavas();
+  }
+
+  if (!opts || !opts.fromHistory) {
+    if (typeof recordNavSnapshot === "function") {
+      recordNavSnapshot();
+    }
+  }
+  if (typeof syncNavHistoryButtons === "function") {
+    syncNavHistoryButtons();
   }
   syncSkinShowcase();
 }
 
-function renderTopbar() {
+function _origRenderTopbar() {
   const b = state.boot;
   const src = getEffectiveSource();
   const hasMc = b.mc && b.mc.exists && b.mc.profiles.length > 0;
@@ -573,109 +628,541 @@ function renderTopbar() {
   }
 }
 
-function renderHome() {
+const instanceState = {
+  source: null,
+  profileId: null,
+  tab: "content",
+  loading: false,
+  error: "",
+  locked: false,
+  summary: null,
+  reqId: 0,
+};
+
+let lastLaunchSnapshot = null;
+let launchClickPending = false;
+let launchPendingTimer = null;
+let launchingProfileLabel = "";
+let profileCardSize = (() => {
+  try {
+    const saved = localStorage.getItem("koda_profile_size");
+    return saved === "sm" || saved === "md" || saved === "lg" ? saved : "md";
+  } catch (_err) {
+    return "md";
+  }
+})();
+
+function evaluateLaunchBusy(l) {
+  if (!l || typeof l !== "object") return false;
+  if (
+    l.running === true ||
+    l.active === true ||
+    l.busy === true ||
+    l.is_running === true ||
+    l.is_busy === true ||
+    l.launching === true ||
+    l.is_launching === true ||
+    l.downloading === true
+  ) {
+    return true;
+  }
+  const st = String(l.status || l.state || l.phase || "").trim().toLowerCase();
+  if (
+    st === "launching" ||
+    st === "downloading" ||
+    st === "preparing" ||
+    st === "starting" ||
+    st === "running" ||
+    st === "verifying" ||
+    st === "installing" ||
+    st === "busy" ||
+    st === "working"
+  ) {
+    return true;
+  }
+  if (
+    st === "idle" ||
+    st === "ready" ||
+    st === "done" ||
+    st === "stopped" ||
+    st === "closed" ||
+    st === "exited" ||
+    st === "finished" ||
+    st === "error" ||
+    st === "failed" ||
+    st === "canceled" ||
+    st === "cancelled"
+  ) {
+    return false;
+  }
+  return false;
+}
+
+function isLaunchBusy(launch) {
+  if (launch && typeof launch === "object") {
+    return evaluateLaunchBusy(launch);
+  }
+  if (lastLaunchSnapshot && typeof lastLaunchSnapshot === "object") {
+    return evaluateLaunchBusy(lastLaunchSnapshot);
+  }
+  return evaluateLaunchBusy(state.boot && state.boot.launch);
+}
+
+function syncPlayButtons(busy) {
+  const locked = Boolean(busy || launchClickPending);
+  document.querySelectorAll(".btn-play-sm").forEach((btn) => {
+    const isBad = btn.dataset.bad === "1";
+    btn.disabled = isBad || locked;
+  });
+}
+
+function applyProfileSize(size) {
+  const next = size === "sm" || size === "lg" ? size : "md";
+  profileCardSize = next;
+  try {
+    localStorage.setItem("koda_profile_size", next);
+  } catch (_err) {
+  }
+  const wrap = $("home-unified");
+  const slot = $("home-launch-slot");
+  [wrap, slot].forEach((el) => {
+    if (!el) return;
+    el.classList.remove("size-sm", "size-md", "size-lg");
+    el.classList.add(`size-${next}`);
+  });
+  document.querySelectorAll(".hu-size-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.size === next);
+  });
+  if (typeof scheduleSkinClearance === "function") scheduleSkinClearance();
+}
+
+function clearLaunchPending() {
+  launchClickPending = false;
+  if (launchPendingTimer) {
+    clearTimeout(launchPendingTimer);
+    launchPendingTimer = null;
+  }
+}
+
+function renderLaunchStrip(launch, forcedErr = "", persistSnapshot = true) {
+  if (persistSnapshot && launch && typeof launch === "object") {
+    clearLaunchPending();
+    lastLaunchSnapshot = launch;
+    if (state.boot) state.boot.launch = launch;
+    if (!evaluateLaunchBusy(launch)) {
+      launchingProfileLabel = "";
+    }
+  }
+
+  let l = launch && typeof launch === "object" ? launch : (lastLaunchSnapshot || (state.boot && state.boot.launch) || {});
+  let busy = evaluateLaunchBusy(l);
+  if (!persistSnapshot && launchClickPending && !busy) {
+    busy = true;
+    l = {
+      status: "starting",
+      message: launchingProfileLabel
+        ? `Iniciando ${launchingProfileLabel}...`
+        : "Preparando Minecraft...",
+    };
+  }
+
+  const st = String(l.status || l.state || l.phase || "").trim().toLowerCase();
+  const err = forcedErr || l.error || (st === "error" || st === "failed" ? (l.message || l.status_text || "Error al iniciar Minecraft.") : "");
+  const fallbackMsg = launchingProfileLabel
+    ? `Preparando / ejecutando ${launchingProfileLabel}...`
+    : "Preparando / ejecutando Minecraft...";
+  const msg = forcedErr || l.message || l.status_text || l.phase || (busy ? fallbackMsg : "");
+  const pct =
+    typeof l.progress === "number" && !Number.isNaN(l.progress)
+      ? Math.max(0, Math.min(100, l.progress <= 1 && l.progress > 0 ? Math.round(l.progress * 100) : Math.round(l.progress)))
+      : null;
+
+  const host = $("home-unified");
+  const logBtnId = host ? host.dataset.legacyLogId : "";
+  const slots = [$("home-launch-slot"), $("instance-launch-slot")];
+
+  slots.forEach((slot) => {
+    if (!slot) return;
+    if (slot.id === "home-launch-slot") {
+      slot.classList.remove("size-sm", "size-md", "size-lg");
+      slot.classList.add(`size-${profileCardSize}`);
+    }
+    if (!busy && !err) {
+      slot.innerHTML = "";
+      return;
+    }
+    slot.innerHTML = `
+      <div class="koda-launch-strip${err ? " is-err" : ""}">
+        <div class="koda-launch-info">
+          <div class="koda-launch-msg">${escapeHtml(err || msg)}</div>
+          ${busy && pct !== null ? `<div class="koda-launch-prog"><div class="koda-launch-prog-fill" style="width:${pct}%"></div></div>` : ""}
+        </div>
+        <div class="koda-launch-actions">
+          ${logBtnId ? `<button type="button" class="btn-ghost-xs koda-open-log-btn">Registro</button>` : ""}
+          ${err && !busy ? `<button type="button" class="btn-ghost-xs koda-dismiss-err-btn">Cerrar</button>` : ""}
+        </div>
+      </div>
+    `;
+    const logBtn = slot.querySelector(".koda-open-log-btn");
+    if (logBtn && logBtnId) {
+      logBtn.addEventListener("click", () => {
+        const legacyLog = document.getElementById(logBtnId);
+        if (legacyLog) legacyLog.click();
+      });
+    }
+    const dismissBtn = slot.querySelector(".koda-dismiss-err-btn");
+    if (dismissBtn) {
+      dismissBtn.addEventListener("click", () => {
+        lastLaunchSnapshot = { status: "idle", running: false };
+        if (state.boot) state.boot.launch = lastLaunchSnapshot;
+        renderLaunchStrip(lastLaunchSnapshot, "", true);
+      });
+    }
+  });
+
+  syncPlayButtons(busy);
+}
+
+async function launchProfileDirect(source, profileId) {
+  if (launchClickPending || isLaunchBusy()) {
+    return;
+  }
+
+  const prof = findInstanceProfile(source, profileId);
+  launchClickPending = true;
+  launchingProfileLabel = prof && prof.name ? prof.name : "";
+  syncPlayButtons(true);
+  renderLaunchStrip(
+    {
+      status: "starting",
+      message: launchingProfileLabel
+        ? `Iniciando ${launchingProfileLabel}...`
+        : "Preparando Minecraft...",
+    },
+    "",
+    false
+  );
+
+  if (launchPendingTimer) clearTimeout(launchPendingTimer);
+  launchPendingTimer = setTimeout(() => {
+    if (launchClickPending && !evaluateLaunchBusy(lastLaunchSnapshot)) {
+      clearLaunchPending();
+      renderLaunchStrip(lastLaunchSnapshot || { status: "idle", running: false }, "", false);
+    }
+  }, 5000);
+
+  let selRes;
+  try {
+    selRes =
+      source === "minecraft"
+        ? await state.api.select_mc_profile(profileId)
+        : await state.api.select_koda_profile(profileId);
+  } catch (_err) {
+    selRes = { ok: false, error: "Error al seleccionar el perfil." };
+  }
+
+  if (!selRes || !selRes.ok) {
+    clearLaunchPending();
+    launchingProfileLabel = "";
+    renderLaunchStrip(
+      { status: "idle", running: false },
+      (selRes && selRes.error) || "No se pudo seleccionar el perfil.",
+      false
+    );
+    syncPlayButtons(false);
+    return;
+  }
+
+  state.boot = selRes.state;
+  renderAll();
+  syncPlayButtons(true);
+
+  const host = $("home-unified");
+  const playId = host ? host.dataset.legacyPlayId : "";
+  const legacyBtn = playId ? document.getElementById(playId) : null;
+  if (legacyBtn) {
+    legacyBtn.disabled = false;
+    legacyBtn.click();
+  } else if (state.api.launch_active) {
+    try {
+      const lres = await state.api.launch_active();
+      if (lres && !lres.ok) {
+        clearLaunchPending();
+        launchingProfileLabel = "";
+        renderLaunchStrip({ status: "idle", running: false }, lres.error || "No se pudo iniciar.", false);
+        syncPlayButtons(false);
+      }
+    } catch (_err) {
+      clearLaunchPending();
+      launchingProfileLabel = "";
+      renderLaunchStrip({ status: "idle", running: false }, "Error al iniciar Minecraft.", false);
+      syncPlayButtons(false);
+    }
+  }
+}
+
+function playIconSvg() {
+  return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>';
+}
+
+function createSizeToggleEl() {
+  const seg = document.createElement("div");
+  seg.className = "hu-size-seg";
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "Tama\u00f1o de perfiles");
+  [
+    ["sm", "S", "Compacto"],
+    ["md", "M", "Normal"],
+    ["lg", "L", "Grande"],
+  ].forEach(([key, label, title]) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hu-size-btn" + (profileCardSize === key ? " active" : "");
+    btn.dataset.size = key;
+    btn.title = title;
+    btn.textContent = label;
+    btn.addEventListener("click", () => applyProfileSize(key));
+    seg.appendChild(btn);
+  });
+  return seg;
+}
+
+function renderUnifiedHome() {
+  const wrap = $("home-unified");
+  if (!wrap || !state.boot) return;
   const b = state.boot;
   const src = getEffectiveSource();
-  const pickerWrap = $("hero-picker-wrap");
-  const kodaExtras = $("hero-koda-extras");
-  const badge = $("hero-badge");
-  badge.className = "badge";
+  const busy = launchClickPending || isLaunchBusy();
+
+  wrap.classList.add("hu-wrap");
+  wrap.classList.remove("size-sm", "size-md", "size-lg");
+  wrap.classList.add(`size-${profileCardSize}`);
+
+  wrap.innerHTML = `
+    <div class="section-hdr">
+      <h1 class="page-title">${src === "minecraft" ? "Perfiles de .minecraft" : "Instancias KodaLauncher"}</h1>
+      <div id="hu-actions" class="hdr-actions"></div>
+    </div>
+    <div id="hu-list" class="inst-list"></div>
+  `;
+
+  const actions = $("hu-actions");
+  const list = $("hu-list");
+  actions.appendChild(createSizeToggleEl());
 
   if (src === "minecraft") {
-    kodaExtras.classList.add("hidden");
-    const prof = getSelectedMcProfile();
-    if (!prof) {
-      $("hero-icon").innerHTML = cubeSvg(44, "vanilla");
-      badge.textContent = ".minecraft";
-      $("hero-title").textContent = "Sin perfiles";
-      $("hero-sub").textContent = "Re-escanea desde Configuraci\u00f3n";
-      pickerWrap.innerHTML = "";
-      syncSkinShowcase();
+    const mcCreateBtn = document.createElement("button");
+    mcCreateBtn.type = "button";
+    mcCreateBtn.className = "btn-primary-sm";
+    mcCreateBtn.textContent = "+ Crear perfil";
+    mcCreateBtn.addEventListener("click", () => openMcProfileModal("create"));
+    actions.appendChild(mcCreateBtn);
+
+    const rescanBtn = document.createElement("button");
+    rescanBtn.type = "button";
+    rescanBtn.className = "btn-ghost-sm";
+    rescanBtn.textContent = "Re-escanear";
+    rescanBtn.addEventListener("click", async () => {
+      const res = await state.api.rescan_minecraft();
+      if (res && res.ok) {
+        state.boot = res.state;
+        renderAll();
+      }
+    });
+    actions.appendChild(rescanBtn);
+
+    const activeProf = getSelectedMcProfile();
+    const profs = (b.mc && b.mc.profiles) || [];
+    if (!profs.length) {
+      renderMinecraftEmptyCard(list);
+      renderLaunchStrip(b.launch, "", false);
       return;
     }
 
-    const isModded = prof.status === "ready_modded";
-    $("hero-icon").innerHTML = cubeSvg(44, isModded ? "modded" : "vanilla");
-    if (isModded) {
-      badge.textContent = `Fabric \u00b7 ${prof.inherits_from}`;
-      badge.classList.add("ok");
-      $("hero-sub").textContent = `Modloader en ${prof.inherits_from}`;
-    } else if (prof.status === "ready_vanilla") {
-      badge.textContent = `Vanilla \u00b7 ${prof.version_id}`;
-      badge.classList.add("ok");
-      $("hero-sub").textContent = "Listo para jugar";
-    } else if (prof.status === "dynamic") {
-      badge.textContent = "Din\u00e1mico";
-      $("hero-sub").textContent = "\u00daltima versi\u00f3n oficial";
-    } else {
-      badge.textContent = "Falta archivo";
-      badge.classList.add("warn");
-      $("hero-sub").textContent = prof.notes;
+    const moddedCount = profs.filter((x) => x.status === "ready_modded").length;
+    if (moddedCount >= 2) {
+      const warn = document.createElement("div");
+      warn.className = "hu-mc-warn";
+      warn.textContent = "Si usas varios perfiles con mods en la misma carpeta .minecraft pueden ocurrir conflictos al cambiar de versi\u00f3n.";
+      list.appendChild(warn);
     }
-    $("hero-title").textContent = prof.name;
 
-    const opts = b.mc.profiles.map((p) => {
-      let tag = "";
-      if (p.status === "ready_modded") tag = ` \u00b7 Fabric (${p.inherits_from})`;
-      else if (p.status === "ready_vanilla") tag = ` \u00b7 Vanilla (${p.version_id})`;
-      else if (p.status === "dynamic") tag = " \u00b7 Din\u00e1mico";
-      else tag = " \u00b7 Falta versi\u00f3n";
-      return { value: p.raw_id, label: p.name + tag };
-    });
+    profs.forEach((p) => {
+      const isAct = activeProf && activeProf.raw_id === p.raw_id;
+      const isBad = p.status === "missing_version" || p.status === "missing_parent";
+      const isMod = p.status === "ready_modded";
+      const ram = getProfileRamInfo("minecraft", p.raw_id);
+      const ramTag = ram.custom ? ` \u00b7 RAM ${ram.mb} MB` : "";
 
-    renderCustomSelect(pickerWrap, {
-      options: opts,
-      value: prof.raw_id,
-      onChange: async (rawId) => {
-        const res = await state.api.select_mc_profile(rawId);
-        if (res && res.ok) {
-          state.boot = res.state;
-          renderAll();
-        }
-      },
+      const meta = isMod
+        ? `Fabric \u00b7 Base ${p.inherits_from}${ramTag}`
+        : p.status === "ready_vanilla"
+          ? `Vanilla \u00b7 ${p.version_id}${ramTag}`
+          : p.status === "dynamic"
+            ? `Versi\u00f3n din\u00e1mica oficial${ramTag}`
+            : p.notes;
+
+      const card = document.createElement("div");
+      card.className = "inst-card is-clickable" + (isAct ? " active" : "");
+      card.title = "Abrir perfil";
+      card.innerHTML = `
+        <div class="inst-icon">${cubeSvg(36, isMod ? "modded" : "vanilla")}</div>
+        <div class="inst-info">
+          <div class="inst-name">${escapeHtml(p.name)}</div>
+          <div class="inst-meta${isBad ? " err" : ""}">${escapeHtml(meta)}</div>
+        </div>
+        <div class="inst-actions"></div>
+      `;
+      card.addEventListener("click", () => openInstanceView("minecraft", p.raw_id));
+
+      const actWrap = card.querySelector(".inst-actions");
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "btn-play-sm";
+      playBtn.dataset.bad = isBad ? "1" : "0";
+      playBtn.disabled = busy || isBad;
+      playBtn.innerHTML = `${playIconSvg()}<span>Jugar</span>`;
+      playBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        launchProfileDirect("minecraft", p.raw_id);
+      });
+      actWrap.appendChild(playBtn);
+
+      const editMcBtn = document.createElement("button");
+      editMcBtn.type = "button";
+      editMcBtn.className = "btn-ghost-xs";
+      editMcBtn.textContent = "Editar";
+      editMcBtn.title = "Editar nombre, versi\u00f3n y RAM del perfil en .minecraft";
+      editMcBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openMcProfileModal("edit", p);
+      });
+      actWrap.appendChild(editMcBtn);
+
+      const delMcBtn = document.createElement("button");
+      delMcBtn.type = "button";
+      delMcBtn.className = "btn-danger-xs";
+      delMcBtn.textContent = "Eliminar";
+      delMcBtn.title = "Eliminar este perfil de launcher_profiles.json";
+      delMcBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openMcDeleteModal(p);
+      });
+      actWrap.appendChild(delMcBtn);
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn-ghost-xs";
+      openBtn.textContent = "Carpeta";
+      openBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.api.open_folder("mc_profile", p.raw_id);
+      });
+      actWrap.appendChild(openBtn);
+
+      list.appendChild(card);
     });
   } else {
-    kodaExtras.classList.remove("hidden");
-    const kp = b.selected_koda_profile;
-    const vid = b.active_koda_version || "26.4";
-    $("hero-icon").innerHTML = cubeSvg(44, "vanilla");
-    badge.textContent = "KodaLauncher";
-    badge.classList.add("ok");
-    $("hero-title").textContent = kp ? kp.name : "Instancia Koda";
-    $("hero-sub").textContent = `Versi\u00f3n ${vid}`;
+    const createBtn = document.createElement("button");
+    createBtn.type = "button";
+    createBtn.className = "btn-primary-sm";
+    createBtn.textContent = "+ Crear perfil";
+    createBtn.addEventListener("click", () => openProfileModal("create"));
+    actions.appendChild(createBtn);
 
-    const installed = b.installed_koda_versions || [];
-    const instSet = new Set(installed);
-    const opts = installed.map((v) => ({ value: v, label: `${v} (Instalada)` }));
-    (b.manifest_versions || []).forEach((m) => {
-      if (!m.id || instSet.has(m.id)) return;
-      if (m.type === "release" || (b.settings.show_snapshots && m.type === "snapshot")) {
-        opts.push({
-          value: m.id,
-          label: m.type === "snapshot" ? `${m.id} (snapshot)` : m.id,
-        });
-      }
-    });
-    if (!opts.length) opts.push({ value: vid, label: vid });
+    const profs = b.koda_profiles || [];
+    const selId = b.selected_koda_profile ? b.selected_koda_profile.id : null;
+    if (!profs.length) {
+      list.innerHTML = `
+        <div class="glass-card empty-note" style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:30px">
+          <div>A&uacute;n no tienes instancias propias en KodaLauncher.</div>
+          <button id="hu-empty-create" class="btn-primary-sm" type="button">+ Crear primera instancia</button>
+        </div>`;
+      $("hu-empty-create").addEventListener("click", () => openProfileModal("create"));
+      renderLaunchStrip(b.launch, "", false);
+      return;
+    }
 
-    renderCustomSelect(pickerWrap, {
-      options: opts,
-      value: vid,
-      onChange: async (newVid) => {
-        const res = await state.api.set_koda_version(newVid);
-        if (res && res.ok) {
-          state.boot = res.state;
-          renderAll();
-        }
-      },
+    profs.forEach((p) => {
+      const isAct = p.id === selId;
+      const ldr = getKodaLoaderInfo(p.id);
+      const isFabric = ldr.loader === "fabric";
+      const ram = getProfileRamInfo("koda", p.id);
+      const ramTag = ram.custom ? ` \u00b7 RAM ${ram.mb} MB` : "";
+      const metaBase = isFabric
+        ? `Fabric ${ldr.loader_version || "Loader"} \u00b7 ${p.version || ""}`
+        : `Vanilla \u00b7 ${p.version || "Instancia aislada"}`;
+
+      const card = document.createElement("div");
+      card.className = "inst-card is-clickable" + (isAct ? " active" : "");
+      card.title = "Abrir instancia";
+      card.innerHTML = `
+        <div class="inst-icon">${cubeSvg(36, isFabric ? "modded" : "vanilla")}</div>
+        <div class="inst-info">
+          <div class="inst-name">${escapeHtml(p.name)}</div>
+          <div class="inst-meta">${escapeHtml(metaBase + ramTag)}</div>
+        </div>
+        <div class="inst-actions"></div>
+      `;
+      card.addEventListener("click", () => openInstanceView("koda", p.id));
+
+      const actWrap = card.querySelector(".inst-actions");
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "btn-play-sm";
+      playBtn.dataset.bad = "0";
+      playBtn.disabled = busy;
+      playBtn.innerHTML = `${playIconSvg()}<span>Jugar</span>`;
+      playBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        launchProfileDirect("koda", p.id);
+      });
+      actWrap.appendChild(playBtn);
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn-ghost-xs";
+      editBtn.textContent = "Editar";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openProfileModal("edit_koda", p);
+      });
+      actWrap.appendChild(editBtn);
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn-ghost-xs";
+      openBtn.textContent = "Carpeta";
+      openBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.api.open_folder("koda_profile", p.id);
+      });
+      actWrap.appendChild(openBtn);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-danger-xs";
+      delBtn.textContent = "Eliminar";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openProfileModal("delete", p);
+      });
+      actWrap.appendChild(delBtn);
+
+      list.appendChild(card);
     });
   }
 
-  renderLaunchState(b.launch);
+  renderLaunchStrip(b.launch, "", false);
+  syncPlayButtons(busy);
   syncSkinShowcase();
 }
 
-function renderLaunchState(launch) {
+function renderHome() {
+  renderUnifiedHome();
+}
+
+function _origRenderLaunchState(launch) {
   if (!launch) return;
   const playBtn = $("play-btn");
   const playLabel = $("play-label");
@@ -716,164 +1203,610 @@ function renderLaunchState(launch) {
 }
 
 function renderInstallations() {
-  const b = state.boot;
-  const src = getEffectiveSource();
-  const actions = $("inst-actions");
-  const list = $("inst-list");
-  actions.innerHTML = "";
-  list.innerHTML = "";
+  if (state.activeView === "instance") {
+    renderInstanceView();
+  }
+}
 
-  if (src === "minecraft") {
-    $("inst-title").textContent = "Perfiles de .minecraft";
-    const rescanBtn = document.createElement("button");
-    rescanBtn.type = "button";
-    rescanBtn.className = "btn-ghost-sm";
-    rescanBtn.textContent = "Re-escanear";
-    rescanBtn.addEventListener("click", async () => {
-      const res = await state.api.rescan_minecraft();
+function renderModsView() {
+  if (state.activeView === "instance") {
+    renderInstanceView();
+  }
+}
+
+function openInstanceView(source, profileId) {
+  instanceState.source = source;
+  instanceState.profileId = profileId;
+  instanceState.tab = "content";
+  instanceState.summary = null;
+  instanceState.error = "";
+  instanceState.locked = false;
+  setView("instance");
+  loadInstanceContentSummary();
+}
+
+async function loadInstanceContentSummary() {
+  if (!instanceState.source || !instanceState.profileId) return;
+  const reqId = ++instanceState.reqId;
+  instanceState.loading = true;
+  instanceState.error = "";
+  renderInstanceView();
+
+  try {
+    const res = await state.api.inspect_instance_content(instanceState.source, instanceState.profileId);
+    if (reqId !== instanceState.reqId) return;
+    instanceState.loading = false;
+    if (!res || !res.ok) {
+      instanceState.error = (res && res.error) || "No se pudo leer el contenido.";
+      renderInstanceView();
+      return;
+    }
+    instanceState.locked = Boolean(res.locked);
+    instanceState.summary = res.summary || null;
+  } catch (_err) {
+    if (reqId !== instanceState.reqId) return;
+    instanceState.loading = false;
+    instanceState.error = "Error leyendo la carpeta de la instancia.";
+  }
+  renderInstanceView();
+}
+
+function findInstanceProfile(source, profileId) {
+  const b = state.boot || {};
+  if (source === "minecraft") {
+    return ((b.mc && b.mc.profiles) || []).find((p) => p.raw_id === profileId) || null;
+  }
+  return (b.koda_profiles || []).find((p) => p.id === profileId) || null;
+}
+
+function renderInstanceView() {
+  const root = $("instance-view-root");
+  if (!root || !state.boot) return;
+  const curSrc = getEffectiveSource();
+  if (!instanceState.profileId || instanceState.source !== curSrc) {
+    setView("home");
+    return;
+  }
+
+  const prof = findInstanceProfile(instanceState.source, instanceState.profileId);
+  if (!prof) {
+    setView("home");
+    return;
+  }
+
+  const isMc = instanceState.source === "minecraft";
+  const allowMc = Boolean(state.boot.settings && state.boot.settings.allow_modrinth_appdata);
+  const locked = isMc && !allowMc;
+  const busy = launchClickPending || isLaunchBusy();
+
+  let title = prof.name;
+  let versionStr = "";
+  let loaderLabel = "Vanilla";
+  let isModded = false;
+  let isBad = false;
+  let ramInfo = getProfileRamInfo(instanceState.source, instanceState.profileId);
+
+  if (isMc) {
+    isModded = prof.status === "ready_modded";
+    isBad = prof.status === "missing_version" || prof.status === "missing_parent";
+    versionStr = prof.inherits_from || prof.version_id || "Din\u00e1mica";
+    loaderLabel = isModded ? "Fabric (.minecraft)" : "Vanilla (.minecraft)";
+  } else {
+    const ldr = getKodaLoaderInfo(prof.id);
+    isModded = ldr.loader === "fabric";
+    versionStr = prof.version || state.boot.active_koda_version || "";
+    loaderLabel = isModded ? `Fabric ${ldr.loader_version || "Loader"}` : "Vanilla";
+  }
+
+  const sum = instanceState.summary;
+  let tabBodyHtml = "";
+
+  if (locked) {
+    tabBodyHtml = `
+      <div class="glass-card mods-lock-card">
+        <div class="mods-lock-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+          </svg>
+        </div>
+        <h2 class="card-title">Modrinth bloqueado en .minecraft</h2>
+        <p class="mods-lock-msg">Por razones de seguridad no es posible gestionar contenido de Modrinth en .minecraft de AppData. Activa la opci&oacute;n en Configuraci&oacute;n o usa una instancia aislada de KodaLauncher.</p>
+        <div class="mods-lock-actions">
+          <button id="iv-go-koda" class="btn-primary-sm" type="button">Cambiar a KodaLauncher</button>
+          <button id="iv-go-settings" class="btn-ghost-sm" type="button">Ir a Configuraci&oacute;n</button>
+        </div>
+      </div>
+    `;
+  } else if (instanceState.tab === "explore") {
+    tabBodyHtml = `
+      <div class="glass-card settings-card">
+        <h2 class="card-title">Explorar Modrinth para ${escapeHtml(title)}</h2>
+        <p class="card-desc">Los filtros quedar&aacute;n fijados autom&aacute;ticamente a esta instancia en la Fase 2 (con descarga de dependencias sin duplicados y selector de mundo para datapacks).</p>
+        <div class="mods-meta-pills" style="margin-bottom:12px">
+          <span class="mono-pill">MC ${escapeHtml(versionStr)}</span>
+          <span class="mono-pill">${escapeHtml(loaderLabel)}</span>
+          <span class="mono-pill">${sum && sum.has_iris ? "Iris/Oculus detectado" : "Sin Iris detectado"}</span>
+        </div>
+        <div class="iv-summary-grid">
+          <div class="iv-stat-card">
+            <div class="iv-stat-label">Mods (.jar)</div>
+            <div class="iv-stat-sub">${isModded ? "Compatible con tu loader + dependencias autom\u00e1ticas" : "Perfil Vanilla: requiere Fabric para cargar mods .jar"}</div>
+          </div>
+          <div class="iv-stat-card">
+            <div class="iv-stat-label">Resource Packs</div>
+            <div class="iv-stat-sub">Compatible directo en resourcepacks/</div>
+          </div>
+          <div class="iv-stat-card">
+            <div class="iv-stat-label">Shaders</div>
+            <div class="iv-stat-sub">${sum && sum.has_iris ? "Listo para usar con Iris" : "Requiere Iris (o similar) instalado"}</div>
+          </div>
+          <div class="iv-stat-card">
+            <div class="iv-stat-label">Datapacks</div>
+            <div class="iv-stat-sub">Se instalar&aacute;n dentro de saves/&lt;mundo&gt;/datapacks/</div>
+          </div>
+        </div>
+      </div>
+    `;
+  } else {
+    if (instanceState.loading) {
+      tabBodyHtml = `<div class="glass-card empty-note">Leyendo contenido de la instancia...</div>`;
+    } else if (instanceState.error) {
+      tabBodyHtml = `<div class="glass-card empty-note">${escapeHtml(instanceState.error)}</div>`;
+    } else if (sum) {
+      const modRows = (sum.mods.items || [])
+        .map(
+          (it) => `
+          <div class="iv-file-row${it.enabled ? "" : " is-disabled"}">
+            <span>${escapeHtml(it.name)}</span>
+            <span class="${it.enabled ? "iv-badge-ok" : "iv-badge-dim"}">${it.enabled ? "Activo" : "Desactivado"}</span>
+          </div>`
+        )
+        .join("");
+      const dpTotal = (sum.worlds || []).reduce((acc, w) => acc + (w.datapacks || 0), 0);
+
+      tabBodyHtml = `
+        <div class="iv-summary-grid">
+          <div class="iv-stat-card">
+            <div class="iv-stat-top"><span class="iv-stat-label">Mods</span><span class="iv-stat-num">${sum.mods.count}</span></div>
+            <div class="iv-stat-sub">${sum.mods.disabled ? `${sum.mods.disabled} desactivados \u00b7 ` : ""}${sum.has_iris ? "Iris detectado" : "Sin Iris"}</div>
+            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="mods">Abrir mods</button>
+          </div>
+          <div class="iv-stat-card">
+            <div class="iv-stat-top"><span class="iv-stat-label">Resource Packs</span><span class="iv-stat-num">${sum.resourcepacks.count}</span></div>
+            <div class="iv-stat-sub">${sum.resourcepacks.disabled ? `${sum.resourcepacks.disabled} desactivados` : "Carpeta resourcepacks/"}</div>
+            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="resourcepacks">Abrir carpeta</button>
+          </div>
+          <div class="iv-stat-card">
+            <div class="iv-stat-top"><span class="iv-stat-label">Shaders</span><span class="iv-stat-num">${sum.shaderpacks.count}</span></div>
+            <div class="iv-stat-sub">${sum.has_iris ? "Iris listo" : "Requiere mod de shaders"}</div>
+            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="shaderpacks">Abrir carpeta</button>
+          </div>
+          <div class="iv-stat-card">
+            <div class="iv-stat-top"><span class="iv-stat-label">Mundos</span><span class="iv-stat-num">${(sum.worlds || []).length}</span></div>
+            <div class="iv-stat-sub">${dpTotal} datapack(s) detectados</div>
+            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="saves">Abrir saves</button>
+          </div>
+        </div>
+        ${
+          modRows
+            ? `<div class="glass-card settings-card" style="margin-top:14px">
+                <div class="card-hdr-inline" style="margin-bottom:4px">
+                  <h3 class="card-title" style="font-size:14px">Archivos en mods/</h3>
+                  <button id="iv-rescan-content" type="button" class="btn-ghost-xs">Refrescar</button>
+                </div>
+                <div class="iv-file-list">${modRows}</div>
+              </div>`
+            : `<div class="glass-card empty-note" style="margin-top:14px">Esta instancia a&uacute;n no tiene archivos en mods/. ${!isModded ? "Es un perfil Vanilla (puedes usar Resource Packs y Datapacks)." : "En la Fase 2 podr\u00e1s bajar mods y dependencias directo desde Explorar."}</div>`
+        }
+      `;
+    }
+  }
+
+  root.innerHTML = `
+    <div class="iv-back-row">
+      <button id="iv-back-btn" class="btn-ghost-xs" type="button">&larr; Volver a Inicio</button>
+    </div>
+    <div class="glass-card iv-hero">
+      <div class="iv-hero-left">
+        <div class="iv-icon-box">${cubeSvg(36, isModded ? "modded" : "vanilla")}</div>
+        <div>
+          <h1 class="iv-title">${escapeHtml(title)}</h1>
+          <div class="mods-meta-pills">
+            <span class="mono-pill">MC ${escapeHtml(versionStr)}</span>
+            <span class="mono-pill">${escapeHtml(loaderLabel)}</span>
+            <span class="mono-pill">${ramInfo.custom ? `RAM ${ramInfo.mb} MB (perfil)` : `RAM ${ramInfo.mb} MB (global)`}</span>
+          </div>
+        </div>
+      </div>
+      <div class="iv-actions">
+        <button id="iv-play-btn" class="btn-play-sm" type="button" data-bad="${isBad ? "1" : "0"}" ${busy || isBad ? "disabled" : ""}>${playIconSvg()}<span>Jugar</span></button>
+        <button id="iv-edit-btn" class="btn-ghost-sm" type="button">${isMc ? "RAM" : "Editar"}</button>
+        <button id="iv-folder-btn" class="btn-ghost-sm" type="button">Carpeta</button>
+        ${!isMc ? '<button id="iv-del-btn" class="btn-danger-xs" type="button">Eliminar</button>' : ""}
+      </div>
+    </div>
+    <div class="iv-tabs">
+      <button id="iv-tab-content" class="iv-tab${instanceState.tab === "content" ? " active" : ""}" type="button">Contenido</button>
+      <button id="iv-tab-explore" class="iv-tab${instanceState.tab === "explore" ? " active" : ""}" type="button">Explorar Modrinth</button>
+    </div>
+    <div>${tabBodyHtml}</div>
+  `;
+
+  $("iv-back-btn").addEventListener("click", () => setView("home"));
+  $("iv-play-btn").addEventListener("click", () => launchProfileDirect(instanceState.source, instanceState.profileId));
+  $("iv-edit-btn").addEventListener("click", () => openProfileModal(isMc ? "ram_mc" : "edit_koda", prof));
+  $("iv-folder-btn").addEventListener("click", () =>
+    state.api.open_folder(isMc ? "mc_profile" : "koda_profile", instanceState.profileId)
+  );
+  const delBtn = $("iv-del-btn");
+  if (delBtn) delBtn.addEventListener("click", () => openProfileModal("delete", prof));
+
+  $("iv-tab-content").addEventListener("click", () => {
+    if (instanceState.tab === "content") return;
+    instanceState.tab = "content";
+    if (typeof recordNavSnapshot === "function") recordNavSnapshot();
+    renderInstanceView();
+  });
+  $("iv-tab-explore").addEventListener("click", () => {
+    if (instanceState.tab === "explore") return;
+    instanceState.tab = "explore";
+    if (typeof recordNavSnapshot === "function") recordNavSnapshot();
+    renderInstanceView();
+  });
+
+  const goKoda = $("iv-go-koda");
+  if (goKoda) {
+    goKoda.addEventListener("click", async () => {
+      const res = await state.api.set_profile_source("koda");
       if (res && res.ok) {
         state.boot = res.state;
+        setView("home");
         renderAll();
       }
     });
-    actions.appendChild(rescanBtn);
-
-    const activeProf = getSelectedMcProfile();
-    const profs = (b.mc && b.mc.profiles) || [];
-    if (!profs.length) {
-      list.innerHTML = `<div class="empty-note">No se detectaron perfiles en .minecraft.</div>`;
-      return;
-    }
-
-    profs.forEach((p) => {
-      const isAct = activeProf && activeProf.raw_id === p.raw_id;
-      const isBad = p.status === "missing_version" || p.status === "missing_parent";
-      const isMod = p.status === "ready_modded";
-
-      const card = document.createElement("div");
-      card.className = "inst-card" + (isAct ? " active" : "");
-
-      const meta = isMod
-        ? `Fabric \u00b7 Base ${p.inherits_from}`
-        : p.status === "ready_vanilla"
-          ? `Vanilla \u00b7 ${p.version_id}`
-          : p.status === "dynamic"
-            ? "Versi\u00f3n din\u00e1mica oficial"
-            : p.notes;
-
-      card.innerHTML = `
-        <div class="inst-icon">${cubeSvg(30, isMod ? "modded" : "vanilla")}</div>
-        <div class="inst-info">
-          <div class="inst-name">${escapeHtml(p.name)}</div>
-          <div class="inst-meta${isBad ? " err" : ""}">${escapeHtml(meta)}</div>
-        </div>
-        <div class="inst-actions"></div>
-      `;
-
-      const actWrap = card.querySelector(".inst-actions");
-      if (isAct) {
-        const pill = document.createElement("span");
-        pill.className = "pill-active";
-        pill.textContent = "Activo";
-        actWrap.appendChild(pill);
-      } else {
-        const selBtn = document.createElement("button");
-        selBtn.type = "button";
-        selBtn.className = "btn-primary-sm";
-        selBtn.textContent = "Seleccionar";
-        selBtn.addEventListener("click", async () => {
-          const res = await state.api.select_mc_profile(p.raw_id);
-          if (res && res.ok) {
-            state.boot = res.state;
-            renderAll();
-          }
-        });
-        actWrap.appendChild(selBtn);
-      }
-
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "btn-ghost-xs";
-      openBtn.textContent = "Carpeta";
-      openBtn.addEventListener("click", () => state.api.open_folder("mc_profile", p.raw_id));
-      actWrap.appendChild(openBtn);
-
-      list.appendChild(card);
-    });
-  } else {
-    $("inst-title").textContent = "Instancias KodaLauncher";
-    const createBtn = document.createElement("button");
-    createBtn.type = "button";
-    createBtn.className = "btn-primary-sm";
-    createBtn.textContent = "+ Crear perfil";
-    createBtn.addEventListener("click", () => openProfileModal("create"));
-    actions.appendChild(createBtn);
-
-    const profs = b.koda_profiles || [];
-    const selId = b.selected_koda_profile ? b.selected_koda_profile.id : null;
-    if (!profs.length) {
-      list.innerHTML = `<div class="empty-note">A\u00fan no tienes instancias propias en KodaLauncher. Crea la primera con &ldquo;+ Crear perfil&rdquo;.</div>`;
-      return;
-    }
-
-    profs.forEach((p) => {
-      const isAct = p.id === selId;
-      const card = document.createElement("div");
-      card.className = "inst-card" + (isAct ? " active" : "");
-      card.innerHTML = `
-        <div class="inst-icon">${cubeSvg(30, "vanilla")}</div>
-        <div class="inst-info">
-          <div class="inst-name">${escapeHtml(p.name)}</div>
-          <div class="inst-meta">${escapeHtml(p.version ? `Versi\u00f3n ${p.version}` : "Instancia aislada")}</div>
-        </div>
-        <div class="inst-actions"></div>
-      `;
-
-      const actWrap = card.querySelector(".inst-actions");
-      if (isAct) {
-        const pill = document.createElement("span");
-        pill.className = "pill-active";
-        pill.textContent = "Activo";
-        actWrap.appendChild(pill);
-      } else {
-        const selBtn = document.createElement("button");
-        selBtn.type = "button";
-        selBtn.className = "btn-primary-sm";
-        selBtn.textContent = "Seleccionar";
-        selBtn.addEventListener("click", async () => {
-          const res = await state.api.select_koda_profile(p.id);
-          if (res && res.ok) {
-            state.boot = res.state;
-            renderAll();
-          }
-        });
-        actWrap.appendChild(selBtn);
-      }
-
-      const openBtn = document.createElement("button");
-      openBtn.type = "button";
-      openBtn.className = "btn-ghost-xs";
-      openBtn.textContent = "Carpeta";
-      openBtn.addEventListener("click", () => state.api.open_folder("koda_profile", p.id));
-      actWrap.appendChild(openBtn);
-
-      const renBtn = document.createElement("button");
-      renBtn.type = "button";
-      renBtn.className = "btn-ghost-xs";
-      renBtn.textContent = "Editar";
-      renBtn.addEventListener("click", () => openProfileModal("rename", p));
-      actWrap.appendChild(renBtn);
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-danger-xs";
-      delBtn.textContent = "Eliminar";
-      delBtn.addEventListener("click", () => openProfileModal("delete", p));
-      actWrap.appendChild(delBtn);
-
-      list.appendChild(card);
+  }
+  const goSet = $("iv-go-settings");
+  if (goSet) {
+    goSet.addEventListener("click", () => {
+      setSettingsTab("launcher", false);
+      setView("settings");
     });
   }
+  const rescanBtn = $("iv-rescan-content");
+  if (rescanBtn) rescanBtn.addEventListener("click", loadInstanceContentSummary);
+
+  root.querySelectorAll(".iv-open-sub").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.api.open_instance_subfolder(instanceState.source, instanceState.profileId, b.dataset.sub || "");
+    });
+  });
+
+  renderLaunchStrip(state.boot.launch, "", false);
+}
+
+/* Explorador de Modpacks (Modrinth API v2) */
+const MP_CAT_LABELS = {
+  adventure: "Aventura",
+  challenging: "Desafiante",
+  combat: "Combate",
+  "kitchen-sink": "Kitchen Sink",
+  lightweight: "Ligero",
+  magic: "Magia",
+  multiplayer: "Multijugador",
+  optimization: "Optimizaci\u00f3n",
+  quests: "Misiones",
+  technology: "Tecnolog\u00eda",
+};
+
+const mpState = {
+  initialized: false,
+  filtersLoaded: false,
+  categories: [],
+  loaders: ["fabric", "neoforge", "forge", "quilt"],
+  gameVersions: [],
+  query: "",
+  version: "",
+  loader: "",
+  category: "",
+  sort: "downloads",
+  limit: 20,
+  offset: 0,
+  loading: false,
+  error: "",
+  hits: [],
+  totalHits: 0,
+  reqId: 0,
+  modalUrl: "",
+};
+
+function formatCompactNum(n) {
+  const num = Number(n) || 0;
+  if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+  return String(num);
+}
+
+function catLabel(slug) {
+  const s = String(slug || "").toLowerCase();
+  if (MP_CAT_LABELS[s]) return MP_CAT_LABELS[s];
+  return s.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function loaderLabel(slug) {
+  const s = String(slug || "").toLowerCase();
+  if (s === "neoforge") return "NeoForge";
+  if (s === "fabric") return "Fabric";
+  if (s === "forge") return "Forge";
+  if (s === "quilt") return "Quilt";
+  return catLabel(s);
+}
+
+function safeIconUrl(url) {
+  const s = String(url || "");
+  return s.startsWith("https://") ? s : "";
+}
+
+function renderModpackFilters() {
+  const vOpts = [{ value: "", label: "Todas" }].concat(
+    (mpState.gameVersions || []).map((v) => ({ value: v, label: v }))
+  );
+  renderCustomSelect($("mp-version-wrap"), {
+    options: vOpts,
+    value: mpState.version,
+    onChange: (val) => {
+      mpState.version = val;
+      mpState.offset = 0;
+      renderModpackFilters();
+      runModpackSearch();
+    },
+  });
+
+  const lOpts = [{ value: "", label: "Todos" }].concat(
+    (mpState.loaders || []).map((l) => ({ value: l, label: loaderLabel(l) }))
+  );
+  renderCustomSelect($("mp-loader-wrap"), {
+    options: lOpts,
+    value: mpState.loader,
+    onChange: (val) => {
+      mpState.loader = val;
+      mpState.offset = 0;
+      renderModpackFilters();
+      runModpackSearch();
+    },
+  });
+
+  const sOpts = [
+    { value: "downloads", label: "M\u00e1s descargados" },
+    { value: "relevance", label: "Relevancia" },
+    { value: "follows", label: "M\u00e1s seguidos" },
+    { value: "updated", label: "Actualizados" },
+    { value: "newest", label: "M\u00e1s recientes" },
+  ];
+  renderCustomSelect($("mp-sort-wrap"), {
+    options: sOpts,
+    value: mpState.sort,
+    onChange: (val) => {
+      mpState.sort = val;
+      mpState.offset = 0;
+      renderModpackFilters();
+      runModpackSearch();
+    },
+  });
+
+  const catBar = $("mp-categories");
+  if (!catBar) return;
+  const allCats = [""].concat(mpState.categories || []);
+  catBar.innerHTML = "";
+  allCats.forEach((c) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "mp-cat-chip" + (mpState.category === c ? " active" : "");
+    chip.textContent = c === "" ? "Todas" : catLabel(c);
+    chip.addEventListener("click", () => {
+      mpState.category = c;
+      mpState.offset = 0;
+      renderModpackFilters();
+      runModpackSearch();
+    });
+    catBar.appendChild(chip);
+  });
+}
+
+async function ensureModpacksInitialized() {
+  if (!mpState.initialized) {
+    mpState.initialized = true;
+    renderModpackFilters();
+    loadModpackFilters();
+    runModpackSearch();
+  }
+}
+
+async function loadModpackFilters() {
+  if (mpState.filtersLoaded) return;
+  const res = await state.api.get_modpack_filters();
+  if (res && res.ok) {
+    mpState.filtersLoaded = true;
+    if (Array.isArray(res.categories)) mpState.categories = res.categories;
+    if (Array.isArray(res.loaders) && res.loaders.length) mpState.loaders = res.loaders;
+    if (Array.isArray(res.game_versions)) mpState.gameVersions = res.game_versions;
+    renderModpackFilters();
+  }
+}
+
+async function runModpackSearch() {
+  const reqId = ++mpState.reqId;
+  mpState.loading = true;
+  mpState.error = "";
+  renderModpackResults();
+
+  try {
+    const res = await state.api.search_modpacks(
+      mpState.query,
+      mpState.version,
+      mpState.loader,
+      mpState.category,
+      mpState.sort,
+      mpState.limit,
+      mpState.offset
+    );
+    if (reqId !== mpState.reqId) return;
+    mpState.loading = false;
+    if (!res || !res.ok) {
+      mpState.error = (res && res.error) || "No se pudo consultar Modrinth.";
+      mpState.hits = [];
+      mpState.totalHits = 0;
+    } else {
+      mpState.hits = res.hits || [];
+      mpState.totalHits = res.total_hits || 0;
+    }
+  } catch (_err) {
+    if (reqId !== mpState.reqId) return;
+    mpState.loading = false;
+    mpState.error = "Error conectando con Modrinth.";
+    mpState.hits = [];
+    mpState.totalHits = 0;
+  }
+  renderModpackResults();
+}
+
+function renderModpackResults() {
+  const meta = $("mp-meta-line");
+  const grid = $("mp-results");
+  const pag = $("mp-pagination");
+  if (!grid || !meta || !pag) return;
+
+  if (mpState.loading) {
+    meta.textContent = "Buscando en Modrinth...";
+    grid.innerHTML = "";
+    pag.innerHTML = "";
+    return;
+  }
+
+  if (mpState.error) {
+    meta.textContent = "";
+    grid.innerHTML = `<div class="glass-card empty-note">${escapeHtml(mpState.error)}</div>`;
+    pag.innerHTML = "";
+    return;
+  }
+
+  if (!mpState.hits.length) {
+    meta.textContent = "0 resultados";
+    grid.innerHTML = `<div class="glass-card empty-note">No se encontraron modpacks con esos filtros.</div>`;
+    pag.innerHTML = "";
+    return;
+  }
+
+  const page = Math.floor(mpState.offset / mpState.limit) + 1;
+  const totalPages = Math.max(1, Math.ceil(mpState.totalHits / mpState.limit));
+  meta.textContent = `${mpState.totalHits.toLocaleString()} modpacks encontrados \u00b7 P\u00e1gina ${page} de ${totalPages}`;
+
+  grid.innerHTML = "";
+  mpState.hits.forEach((h) => {
+    const icon = safeIconUrl(h.icon_url);
+    const loaderPills = (h.loaders || [])
+      .map((l) => `<span class="mp-pill loader">${escapeHtml(loaderLabel(l))}</span>`)
+      .join("");
+    const catPills = (h.categories || [])
+      .slice(0, 3)
+      .map((c) => `<span class="mp-pill">${escapeHtml(catLabel(c))}</span>`)
+      .join("");
+
+    const card = document.createElement("div");
+    card.className = "mp-card";
+    card.innerHTML = `
+      <div class="mp-card-head">
+        ${icon ? `<img class="mp-icon" src="${escapeHtml(icon)}" alt="" loading="lazy" />` : `<div class="mp-icon-fallback">${cubeSvg(24, "modded")}</div>`}
+        <div style="min-width:0;flex:1">
+          <div class="mp-card-title">${escapeHtml(h.title)}</div>
+          <div class="mp-card-author">por ${escapeHtml(h.author || "Desconocido")}</div>
+        </div>
+      </div>
+      <div class="mp-card-desc">${escapeHtml(h.description || "")}</div>
+      <div class="mp-pill-row">${loaderPills}${catPills}</div>
+      <div class="mp-card-foot">
+        <span>${formatCompactNum(h.downloads)} descargas \u00b7 ${formatCompactNum(h.follows)} seguidores</span>
+        <span>${h.latest_mc_version ? `MC ${escapeHtml(h.latest_mc_version)}` : ""}</span>
+      </div>
+    `;
+    card.addEventListener("click", () => openModpackDetail(h));
+    grid.appendChild(card);
+  });
+
+  pag.innerHTML = `
+    <button id="mp-prev" class="btn-ghost-sm" type="button" ${page <= 1 ? "disabled" : ""}>&larr; Anterior</button>
+    <span class="mp-page-label">P\u00e1gina ${page} de ${totalPages}</span>
+    <button id="mp-next" class="btn-ghost-sm" type="button" ${page >= totalPages ? "disabled" : ""}>Siguiente &rarr;</button>
+  `;
+  const prevBtn = $("mp-prev");
+  const nextBtn = $("mp-next");
+  if (prevBtn && page > 1) {
+    prevBtn.addEventListener("click", () => {
+      mpState.offset = Math.max(0, mpState.offset - mpState.limit);
+      runModpackSearch();
+    });
+  }
+  if (nextBtn && page < totalPages) {
+    nextBtn.addEventListener("click", () => {
+      mpState.offset += mpState.limit;
+      runModpackSearch();
+    });
+  }
+}
+
+async function openModpackDetail(hit) {
+  const modal = $("modal-modpack");
+  const body = $("mp-modal-body");
+  if (!modal || !body) return;
+  mpState.modalUrl = hit.slug ? `https://modrinth.com/modpack/${hit.slug}` : "";
+  body.innerHTML = `<div class="empty-note">Cargando detalle de ${escapeHtml(hit.title)}...</div>`;
+  modal.classList.remove("hidden");
+
+  const res = await state.api.get_modpack_detail(hit.project_id || hit.slug, mpState.version, mpState.loader);
+  if (!res || !res.ok || !res.project) {
+    body.innerHTML = `<div class="modal-error">${escapeHtml((res && res.error) || "No se pudo cargar el detalle.")}</div>`;
+    return;
+  }
+
+  const p = res.project;
+  mpState.modalUrl = p.web_url || mpState.modalUrl;
+  const icon = safeIconUrl(p.icon_url);
+  const pills = (p.loaders || [])
+    .map((l) => `<span class="mp-pill loader">${escapeHtml(loaderLabel(l))}</span>`)
+    .concat((p.categories || []).slice(0, 6).map((c) => `<span class="mp-pill">${escapeHtml(catLabel(c))}</span>`))
+    .join("");
+
+  const verRows = (res.versions || [])
+    .map(
+      (v) => `
+      <div class="mp-ver-row">
+        <div class="mp-ver-main">
+          <div class="mp-ver-title">${escapeHtml(v.name || v.version_number)}</div>
+          <div class="mp-ver-sub">${escapeHtml((v.loaders || []).map(loaderLabel).join(", "))} \u00b7 MC ${escapeHtml((v.game_versions || []).slice(-3).join(", "))} \u00b7 ${escapeHtml(v.date_published)}</div>
+        </div>
+        <span class="mono-pill">${formatCompactNum(v.downloads)} dl</span>
+      </div>`
+    )
+    .join("");
+
+  body.innerHTML = `
+    <div class="mp-detail-head">
+      ${icon ? `<img class="mp-detail-icon" src="${escapeHtml(icon)}" alt="" />` : `<div class="mp-icon-fallback" style="width:68px;height:68px">${cubeSvg(34, "modded")}</div>`}
+      <div style="min-width:0;flex:1">
+        <h2 class="card-title" style="font-size:18px;margin:0 0 4px">${escapeHtml(p.title)}</h2>
+        <p class="card-desc" style="margin:0 0 8px">${escapeHtml(p.description || "")}</p>
+        <div class="mp-pill-row">${pills}</div>
+      </div>
+    </div>
+    <div class="mods-meta-pills">
+      <span class="mono-pill">${formatCompactNum(p.downloads)} descargas</span>
+      <span class="mono-pill">${formatCompactNum(p.followers)} seguidores</span>
+      ${p.license ? `<span class="mono-pill">${escapeHtml(p.license)}</span>` : ""}
+    </div>
+    <div class="mp-detail-note">La instalaci&oacute;n autom&aacute;tica de paquetes <strong>.mrpack</strong> (creando una instancia aislada de KodaLauncher) se activar&aacute; en la <strong>Fase 3</strong> junto con el soporte de Forge / NeoForge.</div>
+    <div class="mp-label" style="margin-top:6px">Versiones recientes${res.filtered ? " (filtradas)" : ""}</div>
+    <div class="mp-ver-list">${verRows || '<div class="empty-note">Sin versiones coincidentes con el filtro actual.</div>'}</div>
+  `;
 }
 
 function setSettingsTab(tab, refreshJava = false) {
@@ -1020,6 +1953,7 @@ function renderSettings() {
   }
 
   applySkinHeadControls(s.show_skin_head !== false, s.skin_head_size || 74);
+  $("allow-mc-modrinth-check").checked = Boolean(s.allow_modrinth_appdata);
   setSettingsTab(state.settingsTab, false);
   applyTheme(s.theme_mode, s.accent_color);
 }
@@ -1029,6 +1963,7 @@ function renderAll() {
   renderTopbar();
   renderHome();
   renderInstallations();
+  renderModsView();
   renderSettings();
 }
 
@@ -1070,51 +2005,403 @@ function startLogPolling() {
   }, 420);
 }
 
-/* Modal perfiles KodaLauncher */
+/* Modal perfiles KodaLauncher / RAM .minecraft */
+const modalState = {
+  version: "",
+  loader: "vanilla",
+  fabricVersion: "",
+  fabricLoaders: [],
+  fabricReqId: 0,
+  fabricGameVersions: null,
+  fabricGamesLoading: false,
+  fabricGamesReqId: 0,
+  fabricGamesError: "",
+  catalogLoading: false,
+};
+
+function setVersionHint(text, tone = "") {
+  const el = $("pm-version-hint");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("is-warn", tone === "warn");
+  el.classList.toggle("is-err", tone === "err");
+}
+
+function updateModalConfirmAvailability() {
+  const btn = $("pm-confirm-btn");
+  const mode = state.modalAction ? state.modalAction.mode : "";
+  if (!btn) return;
+  if (mode !== "create" && mode !== "edit_koda") {
+    btn.disabled = false;
+    return;
+  }
+  if (modalState.loader !== "fabric") {
+    btn.disabled = false;
+    return;
+  }
+  if (modalState.fabricGamesLoading) {
+    btn.disabled = true;
+    return;
+  }
+  if (modalState.fabricGameVersions && !modalState.fabricGameVersions.has(modalState.version)) {
+    btn.disabled = true;
+    return;
+  }
+  btn.disabled = !modalState.fabricVersion;
+}
+
+function buildVersionOptions() {
+  const b = state.boot || {};
+  const installed = b.installed_koda_versions || [];
+  const instSet = new Set(installed);
+  const showSnaps = Boolean(b.settings && b.settings.show_snapshots);
+  const checkFabric = modalState.loader === "fabric" && modalState.fabricGameVersions instanceof Set;
+
+  const opts = [];
+  const pushOpt = (id, baseLabel) => {
+    const supported = !checkFabric || modalState.fabricGameVersions.has(id);
+    opts.push({
+      value: id,
+      label: supported ? baseLabel : `${baseLabel} \u00b7 Sin Fabric`,
+      disabled: !supported,
+    });
+  };
+
+  installed.forEach((v) => pushOpt(v, `${v} (Instalada)`));
+  (b.manifest_versions || []).forEach((m) => {
+    if (!m.id || instSet.has(m.id)) return;
+    if (m.type === "release" || (showSnaps && m.type === "snapshot")) {
+      pushOpt(m.id, m.type === "snapshot" ? `${m.id} (snapshot)` : m.id);
+    }
+  });
+
+  if (modalState.version && !opts.some((o) => o.value === modalState.version)) {
+    pushOpt(modalState.version, modalState.version);
+  }
+  return opts;
+}
+
+function renderModalVersionPicker() {
+  const opts = buildVersionOptions();
+  const hasMatchEnabled = opts.some((o) => o.value === modalState.version && !o.disabled);
+  if (!hasMatchEnabled) {
+    const firstEnabled = opts.find((o) => !o.disabled);
+    if (firstEnabled) {
+      modalState.version = firstEnabled.value;
+    }
+  }
+
+  renderCustomSelect($("pm-version-wrap"), {
+    options: opts,
+    value: modalState.version,
+    placeholder: "Sin versiones cargadas",
+    onChange: (val) => {
+      modalState.version = val;
+      if (modalState.loader === "fabric") {
+        if (modalState.fabricGameVersions) {
+          const compatCount = opts.filter((o) => !o.disabled).length;
+          setVersionHint(`Solo versiones compatibles con Fabric (${compatCount} en esta lista).`);
+        }
+        renderModalVersionPicker();
+        loadFabricVersionsInModal(val, "");
+      } else {
+        setVersionHint("");
+        renderModalVersionPicker();
+      }
+    },
+  });
+  updateModalConfirmAvailability();
+}
+
+function renderModalFabricPicker() {
+  const list = modalState.fabricLoaders || [];
+  const opts = list.map((l) => ({
+    value: l.version,
+    label: l.stable ? `${l.version} (estable)` : l.version,
+  }));
+  if (modalState.fabricVersion && !opts.some((o) => o.value === modalState.fabricVersion)) {
+    opts.unshift({ value: modalState.fabricVersion, label: `${modalState.fabricVersion} (guardada)` });
+  }
+  renderCustomSelect($("pm-fabric-wrap"), {
+    options: opts,
+    value: modalState.fabricVersion,
+    placeholder: "No disponible",
+    onChange: (val) => {
+      modalState.fabricVersion = val;
+      renderModalFabricPicker();
+      updateModalConfirmAvailability();
+    },
+  });
+  updateModalConfirmAvailability();
+}
+
+async function ensureFabricGameVersions() {
+  if (modalState.fabricGameVersions instanceof Set) {
+    return modalState.fabricGameVersions;
+  }
+  const reqId = ++modalState.fabricGamesReqId;
+  modalState.fabricGamesLoading = true;
+  modalState.fabricGamesError = "";
+  setVersionHint("Verificando compatibilidad con Fabric...");
+  updateModalConfirmAvailability();
+
+  try {
+    const res = await state.api.get_fabric_game_versions();
+    if (reqId !== modalState.fabricGamesReqId) return modalState.fabricGameVersions;
+    modalState.fabricGamesLoading = false;
+    if (res && res.ok && Array.isArray(res.versions) && res.versions.length > 0) {
+      modalState.fabricGameVersions = new Set(res.versions);
+      return modalState.fabricGameVersions;
+    }
+    modalState.fabricGamesError = (res && res.error) || "No se pudo consultar Fabric Meta.";
+    return null;
+  } catch (_err) {
+    if (reqId !== modalState.fabricGamesReqId) return modalState.fabricGameVersions;
+    modalState.fabricGamesLoading = false;
+    modalState.fabricGamesError = "Sin conexi\u00f3n con Fabric Meta.";
+    return null;
+  } finally {
+    if (reqId === modalState.fabricGamesReqId) {
+      modalState.fabricGamesLoading = false;
+      updateModalConfirmAvailability();
+    }
+  }
+}
+
+async function loadFabricVersionsInModal(mcVer, preferredVer = "") {
+  const reqId = ++modalState.fabricReqId;
+  $("pm-fabric-status").textContent = "Consultando...";
+  modalState.fabricLoaders = [];
+  modalState.fabricVersion = preferredVer || "";
+  renderModalFabricPicker();
+
+  const res = await state.api.get_fabric_loaders(mcVer);
+  if (reqId !== modalState.fabricReqId || modalState.loader !== "fabric") return;
+
+  if (!res || !res.ok) {
+    $("pm-fabric-status").textContent = (res && res.error) || "Sin conexi\u00f3n con Fabric Meta";
+    modalState.fabricVersion = preferredVer || "";
+    renderModalFabricPicker();
+    return;
+  }
+  const loaders = res.loaders || [];
+  modalState.fabricLoaders = loaders;
+  if (!loaders.length) {
+    $("pm-fabric-status").textContent = `No hay Fabric para ${mcVer}`;
+    modalState.fabricVersion = "";
+    renderModalFabricPicker();
+    return;
+  }
+  $("pm-fabric-status").textContent = `${loaders.length} versiones`;
+  if (preferredVer && loaders.some((l) => l.version === preferredVer)) {
+    modalState.fabricVersion = preferredVer;
+  } else {
+    const firstStable = loaders.find((l) => l.stable);
+    modalState.fabricVersion = firstStable ? firstStable.version : loaders[0].version;
+  }
+  renderModalFabricPicker();
+}
+
+async function loadCatalogForModal() {
+  if (modalState.catalogLoading) return;
+  const btn = $("pm-refresh-catalog");
+  modalState.catalogLoading = true;
+  btn.disabled = true;
+  btn.textContent = "Cargando...";
+  try {
+    const res = await state.api.load_manifest_catalog();
+    if (res && res.ok) {
+      state.boot = res.state;
+    }
+  } catch (_err) {
+  } finally {
+    modalState.catalogLoading = false;
+    btn.disabled = false;
+    btn.textContent = "Cargar cat\u00e1logo";
+  }
+
+  if (modalState.loader === "fabric" && !(modalState.fabricGameVersions instanceof Set)) {
+    await ensureFabricGameVersions();
+  }
+  renderModalVersionPicker();
+  if (modalState.loader === "fabric") {
+    if (modalState.fabricGameVersions instanceof Set) {
+      const opts = buildVersionOptions();
+      const compatCount = opts.filter((o) => !o.disabled).length;
+      setVersionHint(`Solo versiones compatibles con Fabric (${compatCount} en esta lista).`);
+    } else if (modalState.fabricGamesError) {
+      setVersionHint(modalState.fabricGamesError, "err");
+    }
+  }
+}
+
+async function setModalLoader(loader, preferredFabricVer = "") {
+  const prevVersion = modalState.version;
+  modalState.loader = loader === "fabric" ? "fabric" : "vanilla";
+  $("pm-loader-vanilla").classList.toggle("active", modalState.loader === "vanilla");
+  $("pm-loader-fabric").classList.toggle("active", modalState.loader === "fabric");
+  $("pm-fabric-row").classList.toggle("hidden", modalState.loader !== "fabric");
+
+  if (modalState.loader === "vanilla") {
+    setVersionHint("");
+    renderModalVersionPicker();
+    updateModalConfirmAvailability();
+    return;
+  }
+
+  const supported = await ensureFabricGameVersions();
+  if (modalState.loader !== "fabric") return;
+
+  if (!supported) {
+    setVersionHint(modalState.fabricGamesError || "No se pudo verificar compatibilidad con Fabric.", "err");
+    renderModalVersionPicker();
+    if (modalState.version) {
+      loadFabricVersionsInModal(modalState.version, preferredFabricVer);
+    }
+    return;
+  }
+
+  const opts = buildVersionOptions();
+  const compatCount = opts.filter((o) => !o.disabled).length;
+  renderModalVersionPicker();
+
+  if (prevVersion && modalState.version !== prevVersion) {
+    setVersionHint(`${prevVersion} no tiene Fabric; se cambi\u00f3 a ${modalState.version}.`, "warn");
+    loadFabricVersionsInModal(modalState.version, "");
+  } else {
+    setVersionHint(`Solo versiones compatibles con Fabric (${compatCount} en esta lista).`);
+    if (modalState.version) {
+      loadFabricVersionsInModal(modalState.version, preferredFabricVer);
+    }
+  }
+}
+
+function syncModalRamUI(globalMb) {
+  const enabled = $("pm-ram-custom-toggle").checked;
+  $("pm-ram-slider-wrap").classList.toggle("hidden", !enabled);
+  const gb = parseInt($("pm-ram-slider").value, 10) || 4;
+  $("pm-ram-value").textContent = `${gb * 1024} MB`;
+  $("pm-ram-note").textContent = enabled
+    ? `RAM dedicada para este perfil (${gb * 1024} MB)`
+    : `Usa la RAM global (${globalMb} MB)`;
+}
+
 function openProfileModal(mode, profile = null) {
   state.modalAction = { mode, profile };
   $("pm-error").classList.add("hidden");
   $("pm-error").textContent = "";
+  setVersionHint("");
+
+  const b = state.boot || {};
+  const maxGb = b.max_ram_gb || 16;
+  const globalMb = Math.max(512, parseInt((b.settings && b.settings.max_memory_mb) || 4096, 10));
+  $("pm-ram-slider").max = String(maxGb);
+  $("pm-ram-max-label").textContent = `${maxGb} GB`;
+
+  const isDelete = mode === "delete";
+  const isRamMc = mode === "ram_mc";
+  $("pm-body").classList.toggle("hidden", !isDelete);
+  $("pm-fields").classList.toggle("hidden", isDelete);
+  $("pm-name-group").classList.toggle("hidden", isRamMc);
+  $("pm-version-group").classList.toggle("hidden", isRamMc);
+  $("pm-loader-group").classList.toggle("hidden", isRamMc);
+  $("pm-ram-group").classList.toggle("hidden", isDelete);
 
   if (mode === "create") {
-    $("pm-title").textContent = "Crear perfil";
-    $("pm-body").classList.add("hidden");
-    $("pm-input-wrap").classList.remove("hidden");
-    $("pm-input").value = "";
+    $("pm-title").textContent = "Crear instancia KodaLauncher";
     $("pm-confirm-btn").textContent = "Crear";
-  } else if (mode === "rename") {
-    $("pm-title").textContent = "Renombrar perfil";
-    $("pm-body").classList.add("hidden");
-    $("pm-input-wrap").classList.remove("hidden");
-    $("pm-input").value = profile.name || "";
+    $("pm-input").value = "";
+    modalState.version = b.active_koda_version || (b.installed_koda_versions && b.installed_koda_versions[0]) || "26.4";
+    modalState.fabricVersion = "";
+    renderModalVersionPicker();
+    setModalLoader("vanilla");
+    $("pm-ram-custom-toggle").checked = false;
+    $("pm-ram-slider").value = String(Math.max(1, Math.min(maxGb, Math.round(globalMb / 1024))));
+    syncModalRamUI(globalMb);
+    if (!b.manifest_versions || !b.manifest_versions.length) {
+      loadCatalogForModal();
+    }
+  } else if (mode === "edit_koda") {
+    $("pm-title").textContent = "Configurar instancia";
     $("pm-confirm-btn").textContent = "Guardar";
+    $("pm-input").value = profile.name || "";
+    modalState.version = profile.version || b.active_koda_version || "26.4";
+    const ldr = getKodaLoaderInfo(profile.id);
+    modalState.fabricVersion = ldr.loader_version || "";
+    renderModalVersionPicker();
+    setModalLoader(ldr.loader, ldr.loader_version || "");
+    const ram = getProfileRamInfo("koda", profile.id);
+    $("pm-ram-custom-toggle").checked = ram.custom;
+    $("pm-ram-slider").value = String(Math.max(1, Math.min(maxGb, Math.round(ram.mb / 1024))));
+    syncModalRamUI(globalMb);
+    if (!b.manifest_versions || !b.manifest_versions.length) {
+      loadCatalogForModal();
+    }
+  } else if (mode === "ram_mc") {
+    $("pm-title").textContent = `RAM de ${profile.name}`;
+    $("pm-confirm-btn").textContent = "Guardar";
+    const ram = getProfileRamInfo("minecraft", profile.raw_id);
+    $("pm-ram-custom-toggle").checked = ram.custom;
+    $("pm-ram-slider").value = String(Math.max(1, Math.min(maxGb, Math.round(ram.mb / 1024))));
+    syncModalRamUI(globalMb);
   } else if (mode === "delete") {
     $("pm-title").textContent = "Eliminar perfil";
     $("pm-body").textContent = `\u00bfEliminar "${profile.name}" de KodaLauncher? Esta acci\u00f3n no se puede deshacer.`;
-    $("pm-body").classList.remove("hidden");
-    $("pm-input-wrap").classList.add("hidden");
     $("pm-confirm-btn").textContent = "Eliminar";
   }
 
+  updateModalConfirmAvailability();
   $("modal-profile").classList.remove("hidden");
-  if (mode !== "delete") setTimeout(() => $("pm-input").focus(), 40);
+  if (mode === "create" || mode === "edit_koda") {
+    setTimeout(() => $("pm-input").focus(), 40);
+  }
 }
 
 async function confirmProfileModal() {
   const act = state.modalAction;
   if (!act) return;
+
+  if ((act.mode === "create" || act.mode === "edit_koda") && modalState.loader === "fabric") {
+    if (modalState.fabricGameVersions instanceof Set && !modalState.fabricGameVersions.has(modalState.version)) {
+      $("pm-error").textContent = `Fabric no est\u00e1 disponible para Minecraft ${modalState.version}.`;
+      $("pm-error").classList.remove("hidden");
+      return;
+    }
+  }
+
+  const customRamOn = $("pm-ram-custom-toggle").checked;
+  const chosenRam = customRamOn ? (parseInt($("pm-ram-slider").value, 10) || 4) * 1024 : null;
+
   let res;
   if (act.mode === "create") {
-    res = await state.api.create_koda_profile($("pm-input").value);
-  } else if (act.mode === "rename") {
-    res = await state.api.rename_koda_profile(act.profile.id, $("pm-input").value);
+    res = await state.api.create_koda_instance(
+      $("pm-input").value,
+      modalState.version,
+      modalState.loader,
+      modalState.loader === "fabric" ? modalState.fabricVersion : "",
+      chosenRam
+    );
+  } else if (act.mode === "edit_koda") {
+    res = await state.api.update_koda_instance(
+      act.profile.id,
+      $("pm-input").value,
+      modalState.version,
+      modalState.loader,
+      modalState.loader === "fabric" ? modalState.fabricVersion : "",
+      chosenRam
+    );
+  } else if (act.mode === "ram_mc") {
+    res = await state.api.set_profile_ram("minecraft", act.profile.raw_id, chosenRam);
   } else if (act.mode === "delete") {
     res = await state.api.delete_koda_profile(act.profile.id);
   }
+
   if (res && res.ok) {
     state.boot = res.state;
     $("modal-profile").classList.add("hidden");
+    const wasDeleteCurrent = act.mode === "delete" && state.activeView === "instance" && instanceState.source === "koda" && instanceState.profileId === act.profile.id;
     state.modalAction = null;
+    if (wasDeleteCurrent) setView("home");
     renderAll();
   } else {
     $("pm-error").textContent = (res && res.error) || "No se pudo completar la acci\u00f3n.";
@@ -1170,7 +2457,21 @@ function bindEvents() {
   });
 
   $("nav-home").addEventListener("click", () => setView("home"));
-  $("nav-installations").addEventListener("click", () => setView("installations"));
+  const _navMp = $("nav-modpacks");
+  if (_navMp) _navMp.addEventListener("click", () => setView("modpacks"));
+  const _mpSearchBtn = $("mp-search-btn");
+  if (_mpSearchBtn) _mpSearchBtn.addEventListener("click", () => { mpState.query = $("mp-search-input").value.trim(); mpState.offset = 0; runModpackSearch(); });
+  const _mpSearchInp = $("mp-search-input");
+  if (_mpSearchInp) _mpSearchInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { mpState.query = _mpSearchInp.value.trim(); mpState.offset = 0; runModpackSearch(); } });
+  const _mpRefresh = $("mp-refresh-btn");
+  if (_mpRefresh) _mpRefresh.addEventListener("click", () => { mpState.filtersLoaded = false; loadModpackFilters(); runModpackSearch(); });
+  const _mpClose = $("mp-modal-close");
+  if (_mpClose) _mpClose.addEventListener("click", () => $("modal-modpack").classList.add("hidden"));
+  const _mpWeb = $("mp-modal-web");
+  if (_mpWeb) _mpWeb.addEventListener("click", () => { if (mpState.modalUrl) state.api.open_modrinth_url(mpState.modalUrl); });
+  const _mpModal = $("modal-modpack");
+  if (_mpModal) _mpModal.addEventListener("click", (e) => { if (e.target === _mpModal) _mpModal.classList.add("hidden"); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && _mpModal && !_mpModal.classList.contains("hidden")) _mpModal.classList.add("hidden"); });
   $("nav-settings").addEventListener("click", () => setView("settings"));
 
   $("source-mc").addEventListener("click", async () => {
@@ -1363,6 +2664,25 @@ function bindEvents() {
     if (e.key === "Enter") confirmProfileModal();
   });
 
+  $("pm-loader-vanilla").addEventListener("click", () => setModalLoader("vanilla"));
+  $("pm-loader-fabric").addEventListener("click", () => setModalLoader("fabric", modalState.fabricVersion));
+  $("pm-refresh-catalog").addEventListener("click", loadCatalogForModal);
+  $("pm-ram-custom-toggle").addEventListener("change", () => {
+    const gm = Math.max(512, parseInt((state.boot && state.boot.settings && state.boot.settings.max_memory_mb) || 4096, 10));
+    syncModalRamUI(gm);
+  });
+  $("pm-ram-slider").addEventListener("input", () => {
+    const gm = Math.max(512, parseInt((state.boot && state.boot.settings && state.boot.settings.max_memory_mb) || 4096, 10));
+    syncModalRamUI(gm);
+  });
+  $("allow-mc-modrinth-check").addEventListener("change", async (e) => {
+    const res = await state.api.update_settings({ allow_modrinth_appdata: e.target.checked });
+    if (res && res.ok) {
+      state.boot = res.state;
+      renderModsView();
+    }
+  });
+
   $("btn-mc-rescan").addEventListener("click", async () => {
     const res = await state.api.rescan_minecraft();
     if (res && res.ok) {
@@ -1399,3 +2719,746 @@ window.addEventListener("pywebviewready", initApp);
 if (window.pywebview && window.pywebview.api) {
   initApp();
 }
+
+
+/* Wrapper seguro de renderLaunchState para barra de lanzamiento unificada */
+function renderLaunchState(launch) {
+  if (typeof _origRenderLaunchState === "function") {
+    try {
+      _origRenderLaunchState(launch);
+    } catch (_err) {
+      // Mantiene viva la barra unificada aunque cambien nodos heredados
+    }
+  }
+  renderLaunchStrip(launch, "", true);
+}
+
+
+/* =========================================================
+ * Navegacion Atras / Adelante + mouse lateral + clearance cabeza 3D
+ * ========================================================= */
+const KODA_SKIN_CANDIDATE_IDS = ["skin-showcase"];
+
+const kodaNavHistory = {
+  stack: [],
+  index: -1,
+  lastMouseNavAt: 0,
+};
+
+function buildNavSnapshot() {
+  const v = state.activeView || "home";
+  return {
+    view: v,
+    instanceSource: v === "instance" ? instanceState.source : null,
+    instanceProfileId: v === "instance" ? instanceState.profileId : null,
+    instanceTab: v === "instance" ? (instanceState.tab || "content") : "content",
+  };
+}
+
+function sameNavSnapshot(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.view === b.view &&
+    a.instanceSource === b.instanceSource &&
+    a.instanceProfileId === b.instanceProfileId &&
+    a.instanceTab === b.instanceTab
+  );
+}
+
+function recordNavSnapshot() {
+  const snap = buildNavSnapshot();
+  if (kodaNavHistory.index >= 0 && sameNavSnapshot(kodaNavHistory.stack[kodaNavHistory.index], snap)) {
+    syncNavHistoryButtons();
+    return;
+  }
+  if (kodaNavHistory.index < kodaNavHistory.stack.length - 1) {
+    kodaNavHistory.stack = kodaNavHistory.stack.slice(0, kodaNavHistory.index + 1);
+  }
+  kodaNavHistory.stack.push(snap);
+  if (kodaNavHistory.stack.length > 50) {
+    kodaNavHistory.stack.shift();
+  }
+  kodaNavHistory.index = kodaNavHistory.stack.length - 1;
+  syncNavHistoryButtons();
+}
+
+function syncNavHistoryButtons() {
+  const backBtn = $("nav-back-btn");
+  const fwdBtn = $("nav-fwd-btn");
+  if (backBtn) backBtn.disabled = kodaNavHistory.index <= 0;
+  if (fwdBtn) fwdBtn.disabled = kodaNavHistory.index >= kodaNavHistory.stack.length - 1;
+}
+
+function applyNavSnapshot(entry) {
+  if (!entry) return;
+  if (entry.view === "instance") {
+    const curSrc = getEffectiveSource();
+    const prof = entry.instanceProfileId ? findInstanceProfile(entry.instanceSource, entry.instanceProfileId) : null;
+    if (!prof || entry.instanceSource !== curSrc) {
+      setView("home", { fromHistory: true });
+      return;
+    }
+    const sameProfile =
+      instanceState.source === entry.instanceSource &&
+      instanceState.profileId === entry.instanceProfileId;
+    instanceState.source = entry.instanceSource;
+    instanceState.profileId = entry.instanceProfileId;
+    instanceState.tab = entry.instanceTab || "content";
+    setView("instance", { fromHistory: true });
+    if (!sameProfile || !instanceState.summary) {
+      loadInstanceContentSummary();
+    }
+    return;
+  }
+  setView(entry.view || "home", { fromHistory: true });
+}
+
+function navGoBack() {
+  const mpModal = $("modal-modpack");
+  if (mpModal && !mpModal.classList.contains("hidden")) {
+    mpModal.classList.add("hidden");
+    return;
+  }
+  if (kodaNavHistory.index <= 0) return;
+  kodaNavHistory.index -= 1;
+  applyNavSnapshot(kodaNavHistory.stack[kodaNavHistory.index]);
+  syncNavHistoryButtons();
+}
+
+function navGoForward() {
+  if (kodaNavHistory.index >= kodaNavHistory.stack.length - 1) return;
+  kodaNavHistory.index += 1;
+  applyNavSnapshot(kodaNavHistory.stack[kodaNavHistory.index]);
+  syncNavHistoryButtons();
+}
+
+function findSkinShowcaseEl() {
+  for (const id of KODA_SKIN_CANDIDATE_IDS) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+  const candidates = Array.from(document.querySelectorAll('[id*="skin" i], [class*="skin" i]'));
+  for (const el of candidates) {
+    const cs = getComputedStyle(el);
+    if (cs.position !== "fixed" && cs.position !== "absolute") continue;
+    const r = el.getBoundingClientRect();
+    if (r.width >= 48 && r.height >= 48) return el;
+  }
+  return null;
+}
+
+let _skinClearanceRaf = 0;
+
+function scheduleSkinClearance() {
+  if (_skinClearanceRaf) cancelAnimationFrame(_skinClearanceRaf);
+  _skinClearanceRaf = requestAnimationFrame(() => {
+    _skinClearanceRaf = 0;
+    updateSkinClearance();
+  });
+}
+
+function updateSkinClearance() {
+  const views = ["view-home", "view-instance", "view-modpacks", "view-settings"];
+  const activeId =
+    state.activeView === "instance"
+      ? "view-instance"
+      : state.activeView === "modpacks"
+        ? "view-modpacks"
+        : state.activeView === "settings"
+          ? "view-settings"
+          : "view-home";
+
+  // Limpiar vistas no activas
+  views.forEach((vid) => {
+    if (vid !== activeId) {
+      const vel = document.getElementById(vid);
+      if (vel && vel.dataset.kodaPadApplied === "1") {
+        vel.style.paddingRight = "";
+        delete vel.dataset.kodaPadApplied;
+      }
+    }
+  });
+
+  const headEl = findSkinShowcaseEl();
+  const activeViewEl = document.getElementById(activeId);
+  if (!headEl || !activeViewEl) return;
+
+  headEl.style.pointerEvents = "";
+
+  // Guardar padding base de la vista antes de tocarlo
+  if (activeViewEl.dataset.kodaBasePadR === undefined) {
+    const csBase = getComputedStyle(activeViewEl);
+    activeViewEl.dataset.kodaBasePadR = String(parseFloat(csBase.paddingRight) || 0);
+    activeViewEl.dataset.kodaBasePadL = String(parseFloat(csBase.paddingLeft) || 0);
+  }
+  const basePadR = parseFloat(activeViewEl.dataset.kodaBasePadR) || 0;
+  const basePadL = parseFloat(activeViewEl.dataset.kodaBasePadL) || 0;
+
+  // Verificar si la app realmente muestra la cabeza en esta vista
+  const headCs = getComputedStyle(headEl);
+  const hiddenByApp =
+    headEl.classList.contains("hidden") ||
+    headCs.display === "none" ||
+    headCs.visibility === "hidden";
+
+  if (hiddenByApp) {
+    headEl.classList.remove("koda-skin-crowded");
+    if (activeViewEl.dataset.kodaPadApplied === "1") {
+      activeViewEl.style.paddingRight = "";
+      delete activeViewEl.dataset.kodaPadApplied;
+    }
+    return;
+  }
+
+  const viewRect = activeViewEl.getBoundingClientRect();
+  const headRect = headEl.getBoundingClientRect();
+  if (headRect.width < 10 || headRect.height < 10 || viewRect.width < 10) {
+    return;
+  }
+
+  // Si la cabeza queda arriba de la vista, no hay solapamiento
+  if (headRect.bottom <= viewRect.top + 6) {
+    headEl.classList.remove("koda-skin-crowded");
+    if (activeViewEl.dataset.kodaPadApplied === "1") {
+      activeViewEl.style.paddingRight = "";
+      delete activeViewEl.dataset.kodaPadApplied;
+    }
+    return;
+  }
+
+  const contentEl =
+    activeId === "view-home"
+      ? $("home-unified")
+      : activeId === "view-instance"
+        ? $("instance-view-root")
+        : null;
+
+  const gap = 22;
+  const neededRightZone = Math.max(0, Math.ceil(viewRect.right - headRect.left + gap));
+
+  if (!contentEl) {
+    if (activeViewEl.dataset.kodaPadApplied === "1") {
+      activeViewEl.style.paddingRight = "";
+      delete activeViewEl.dataset.kodaPadApplied;
+    }
+    headEl.classList.toggle("koda-skin-crowded", viewRect.width < 1050);
+    return;
+  }
+
+  const parsedMax = parseFloat(getComputedStyle(contentEl).maxWidth);
+  const targetMaxW = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 880;
+  const innerUnpaddedW = Math.max(0, viewRect.width - basePadL - basePadR);
+  const renderedCenteredW = Math.min(targetMaxW, innerUnpaddedW);
+  const rightClearanceIfCentered = (innerUnpaddedW - renderedCenteredW) / 2 + basePadR;
+
+  if (rightClearanceIfCentered >= neededRightZone) {
+    headEl.classList.remove("koda-skin-crowded");
+    if (activeViewEl.dataset.kodaPadApplied === "1") {
+      activeViewEl.style.paddingRight = "";
+      delete activeViewEl.dataset.kodaPadApplied;
+    }
+    return;
+  }
+
+  // Hay colision: primero intentamos reservar margen derecho si quedan >= 560px para tarjetas
+  const remainingForCards = viewRect.width - basePadL - neededRightZone;
+  if (remainingForCards >= 560) {
+    headEl.classList.remove("koda-skin-crowded");
+    activeViewEl.style.paddingRight = neededRightZone + "px";
+    activeViewEl.dataset.kodaPadApplied = "1";
+  } else {
+    // Ventana demasiado estrecha: ocultamos suavemente la cabeza para no aplastar botones
+    if (activeViewEl.dataset.kodaPadApplied === "1") {
+      activeViewEl.style.paddingRight = "";
+      delete activeViewEl.dataset.kodaPadApplied;
+    }
+    headEl.classList.add("koda-skin-crowded");
+  }
+}
+
+function syncSkinShowcase() {
+  if (typeof _origSyncSkinShowcase === "function") {
+    try {
+      _origSyncSkinShowcase();
+    } catch (_err) {
+    }
+  }
+  scheduleSkinClearance();
+}
+
+function initKodaNavAndSkinFix() {
+  const backBtn = $("nav-back-btn");
+  const fwdBtn = $("nav-fwd-btn");
+  if (backBtn && !backBtn.dataset.bound) {
+    backBtn.dataset.bound = "1";
+    backBtn.addEventListener("click", () => navGoBack());
+  }
+  if (fwdBtn && !fwdBtn.dataset.bound) {
+    fwdBtn.dataset.bound = "1";
+    fwdBtn.addEventListener("click", () => navGoForward());
+  }
+
+  if (kodaNavHistory.stack.length === 0) {
+    recordNavSnapshot();
+  }
+  syncNavHistoryButtons();
+
+  // Botones laterales del mouse (3 = atras, 4 = adelante)
+  const blockSideButtons = (e) => {
+    if (e.button === 3 || e.button === 4) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  window.addEventListener("mousedown", blockSideButtons, { capture: true });
+  window.addEventListener("auxclick", blockSideButtons, { capture: true });
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - kodaNavHistory.lastMouseNavAt < 80) return;
+      kodaNavHistory.lastMouseNavAt = now;
+      if (e.button === 3) {
+        navGoBack();
+      } else {
+        navGoForward();
+      }
+    },
+    { capture: true }
+  );
+
+  // Atajos de teclado tipo navegador: Alt+FlechaIzq / Alt+FlechaDer
+  window.addEventListener("keydown", (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      navGoBack();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      navGoForward();
+    }
+  });
+
+  window.addEventListener("resize", () => scheduleSkinClearance());
+  scheduleSkinClearance();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initKodaNavAndSkinFix);
+} else {
+  initKodaNavAndSkinFix();
+}
+
+
+/* =========================================================
+ * Fix giro 3D cabeza + desbloqueo/creacion de carpeta .minecraft
+ * ========================================================= */
+function getEffectiveSource() {
+  const b = state.boot || {};
+  const pref =
+    (b.settings && (b.settings.profile_source || b.settings.source)) ||
+    b.profile_source ||
+    b.source;
+  if (pref === "minecraft") return "minecraft";
+  if (typeof _origGetEffectiveSource === "function") {
+    return _origGetEffectiveSource();
+  }
+  return "koda";
+}
+
+function unlockMinecraftSourceButton() {
+  const cluster = document.querySelector(".topbar-nav-cluster");
+  if (!cluster) return;
+  cluster.querySelectorAll("button").forEach((btn) => {
+    const txt = (btn.textContent || "").trim().toLowerCase();
+    if (txt === ".minecraft") {
+      btn.disabled = false;
+      btn.removeAttribute("disabled");
+      btn.setAttribute("aria-disabled", "false");
+      btn.classList.remove("disabled", "is-disabled");
+      btn.style.pointerEvents = "";
+      btn.style.opacity = "";
+      btn.title = "Perfiles de .minecraft (clic para abrir o re-escanear)";
+    }
+  });
+}
+
+function renderTopbar() {
+  if (typeof _origRenderTopbar === "function") {
+    _origRenderTopbar();
+  }
+  unlockMinecraftSourceButton();
+}
+
+let mcEmptyReqSeq = 0;
+
+async function renderMinecraftEmptyCard(listEl) {
+  const reqId = ++mcEmptyReqSeq;
+  listEl.innerHTML = `<div class="glass-card hu-mc-empty-card"><div class="hu-mc-empty-desc">Comprobando carpeta .minecraft...</div></div>`;
+
+  let st = null;
+  try {
+    if (state.api && state.api.get_mc_folder_status) {
+      st = await state.api.get_mc_folder_status();
+    }
+  } catch (_err) {
+    st = null;
+  }
+  if (reqId !== mcEmptyReqSeq || !document.body.contains(listEl)) return;
+
+  const exists = Boolean(st && st.exists);
+  const pathText = (st && st.path) || "%APPDATA%\\.minecraft";
+  const lpCorrupt = Boolean(st && st.lp_corrupt);
+  const hasLp = Boolean(st && st.has_launcher_profiles);
+
+  let title = "No se encontr\u00f3 la carpeta .minecraft";
+  let desc = "Puedes crear una carpeta .minecraft limpia con la estructura b\u00e1sica (versions/, saves/, resourcepacks/ y launcher_profiles.json) o re-escanear si acabas de moverla.";
+  let primaryLabel = "Crear carpeta .minecraft";
+
+  if (exists && lpCorrupt) {
+    title = "launcher_profiles.json est\u00e1 da\u00f1ado";
+    desc = "La carpeta existe, pero su archivo de perfiles no se pudo leer. Abre la carpeta para revisarlo o hacer una copia antes de re-escanear.";
+    primaryLabel = "";
+  } else if (exists && !hasLp) {
+    title = ".minecraft existe, pero no tiene perfiles";
+    desc = "Se detect\u00f3 la carpeta, pero falta launcher_profiles.json. Puedes inicializarlo sin borrar tus mundos, mods ni resource packs existentes.";
+    primaryLabel = "Inicializar perfiles";
+  } else if (exists) {
+    title = "No se detectaron perfiles en .minecraft";
+    desc = "La carpeta existe, pero no hay perfiles listos para mostrar. Puedes inicializar el perfil base (con respaldo previo de launcher_profiles.json) o re-escanear.";
+    primaryLabel = "Inicializar perfil base";
+  }
+
+  listEl.innerHTML = `
+    <div class="glass-card hu-mc-empty-card">
+      <div class="hu-mc-empty-icon">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+        </svg>
+      </div>
+      <h2 class="hu-mc-empty-title">${escapeHtml(title)}</h2>
+      <p class="hu-mc-empty-desc">${escapeHtml(desc)}</p>
+      <span class="mono-pill">${escapeHtml(pathText)}</span>
+      <div class="hu-mc-empty-actions">
+        ${primaryLabel ? `<button id="hu-mc-init-btn" class="btn-primary-sm" type="button">${escapeHtml(primaryLabel)}</button>` : ""}
+        <button id="hu-mc-open-btn" class="btn-ghost-sm" type="button">${exists ? "Abrir .minecraft" : "Abrir AppData"}</button>
+        <button id="hu-mc-rescan-btn" class="btn-ghost-sm" type="button">Re-escanear</button>
+      </div>
+      <div id="hu-mc-empty-msg" class="hu-mc-empty-msg"></div>
+    </div>
+  `;
+
+  const msgEl = $("hu-mc-empty-msg");
+  const initBtn = $("hu-mc-init-btn");
+  if (initBtn) {
+    initBtn.addEventListener("click", async () => {
+      initBtn.disabled = true;
+      initBtn.textContent = "Creando...";
+      msgEl.textContent = "";
+      msgEl.classList.remove("is-ok");
+      try {
+        const res = await state.api.init_minecraft_dir();
+        if (res && res.ok) {
+          if (res.state) state.boot = res.state;
+          renderAll();
+        } else {
+          msgEl.textContent = (res && res.error) || "No se pudo inicializar .minecraft.";
+          initBtn.disabled = false;
+          initBtn.textContent = primaryLabel;
+        }
+      } catch (_err) {
+        msgEl.textContent = "Error ejecutando init_minecraft_dir.";
+        initBtn.disabled = false;
+        initBtn.textContent = primaryLabel;
+      }
+    });
+  }
+
+  const openBtn = $("hu-mc-open-btn");
+  if (openBtn) {
+    openBtn.addEventListener("click", () => {
+      if (state.api.open_mc_root_folder) {
+        state.api.open_mc_root_folder();
+      }
+    });
+  }
+
+  const rescanBtn = $("hu-mc-rescan-btn");
+  if (rescanBtn) {
+    rescanBtn.addEventListener("click", async () => {
+      const res = await state.api.rescan_minecraft();
+      if (res && res.ok) {
+        state.boot = res.state;
+        renderAll();
+      }
+    });
+  }
+}
+
+// Re-aplicar desbloqueo inicial al cargar
+setTimeout(unlockMinecraftSourceButton, 50);
+
+
+/* Modal crear/editar perfiles en .minecraft */
+let _mcManifestCache = null;
+
+async function _fetchMojangManifestVersions() {
+  if (_mcManifestCache) return _mcManifestCache;
+  try {
+    const resp = await fetch("https://launchermeta.mojang.com/mc/game/version_manifest_v2.json");
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    if (data && Array.isArray(data.versions)) {
+      _mcManifestCache = data.versions
+        .map((v) => ({ id: String(v.id || ""), type: String(v.type || "release") }))
+        .filter((v) => v.id);
+      return _mcManifestCache;
+    }
+  } catch (_err) {
+  }
+  return null;
+}
+
+function openMcProfileModal(mode, profile = null) {
+  const old = document.getElementById("modal-mc-profile");
+  if (old) old.remove();
+
+  const modal = document.createElement("div");
+  modal.id = "modal-mc-profile";
+  modal.className = "modal-backdrop";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.innerHTML = `
+    <div class="glass-card modal-card" style="width:min(450px,92vw)">
+      <h2 id="mcp-title" class="card-title" style="margin:0 0 14px"></h2>
+      <div style="display:flex;flex-direction:column;gap:11px">
+        <div class="mp-filter-item">
+          <label class="mp-label">Nombre del perfil</label>
+          <input id="mcp-name" class="text-input" type="text" placeholder="Ej. Survival 1.21.4" />
+        </div>
+        <div class="mp-filter-item">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <label class="mp-label" style="margin:0">Versi&oacute;n de Minecraft</label>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-dim);cursor:pointer">
+              <input id="mcp-show-snaps" type="checkbox" />
+              <span>Snapshots</span>
+            </label>
+          </div>
+          <select id="mcp-ver-select" class="text-input"></select>
+          <input id="mcp-ver-custom" class="text-input hidden" type="text" placeholder="ID exacto (ej. fabric-loader-0.16.9-1.21.4)" style="margin-top:6px" />
+        </div>
+        <div class="mp-filter-item">
+          <label class="mp-label">RAM personalizada (MB, opcional)</label>
+          <input id="mcp-ram" class="text-input" type="number" min="512" step="512" placeholder="Ej. 4096 (vac&iacute;o = global)" />
+        </div>
+        <div id="mcp-err" class="modal-error"></div>
+      </div>
+      <div class="modal-actions" style="margin-top:14px">
+        <button id="mcp-cancel" class="btn-ghost-sm" type="button">Cancelar</button>
+        <button id="mcp-save" class="btn-primary-sm" type="button">Guardar</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+
+  const closeModal = () => modal.remove();
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+  modal.querySelector("#mcp-cancel").addEventListener("click", closeModal);
+
+  const titleEl = modal.querySelector("#mcp-title");
+  const nameEl = modal.querySelector("#mcp-name");
+  const selEl = modal.querySelector("#mcp-ver-select");
+  const customEl = modal.querySelector("#mcp-ver-custom");
+  const snapEl = modal.querySelector("#mcp-show-snaps");
+  const ramEl = modal.querySelector("#mcp-ram");
+  const errEl = modal.querySelector("#mcp-err");
+  const saveBtn = modal.querySelector("#mcp-save");
+
+  const initialVer = mode === "edit" && profile ? (profile.version_id || "latest-release") : "latest-release";
+
+  const populateVersions = (manifestList, keepValue) => {
+    const showSnaps = Boolean(snapEl.checked);
+    const seen = new Set();
+    const opts = [];
+
+    const pushOpt = (val, label) => {
+      if (!val || seen.has(val)) return;
+      seen.add(val);
+      opts.push({ val, label: label || val });
+    };
+
+    pushOpt("latest-release", "\u00daltima versi\u00f3n (latest-release)");
+    pushOpt("latest-snapshot", "\u00daltima snapshot (latest-snapshot)");
+
+    const b = state.boot || {};
+    ((b.mc && b.mc.profiles) || []).forEach((p) => {
+      if (p.version_id && p.version_id !== "latest-release" && p.version_id !== "latest-snapshot") {
+        pushOpt(p.version_id, `${p.version_id} (instalada)`);
+      }
+      if (p.inherits_from) pushOpt(p.inherits_from, p.inherits_from);
+    });
+
+    const catVers = (manifestList && manifestList.length)
+      ? manifestList
+      : ((b.catalog && b.catalog.versions) || []).map((v) =>
+          typeof v === "string" ? { id: v, type: "release" } : { id: v.id, type: v.type || "release" }
+        );
+
+    catVers.forEach((v) => {
+      if (!v || !v.id) return;
+      if (v.type !== "release" && !showSnaps) return;
+      pushOpt(v.id, v.type === "release" ? v.id : `${v.id} (${v.type})`);
+    });
+
+    pushOpt("__custom__", "Otra versi\u00f3n (escribir manualmente)...");
+
+    selEl.innerHTML = opts
+      .map((o) => `<option value="${escapeHtml(o.val)}">${escapeHtml(o.label)}</option>`)
+      .join("");
+
+    if (keepValue && seen.has(keepValue)) {
+      selEl.value = keepValue;
+      customEl.classList.add("hidden");
+    } else if (keepValue) {
+      selEl.value = "__custom__";
+      customEl.value = keepValue;
+      customEl.classList.remove("hidden");
+    } else {
+      selEl.value = "latest-release";
+      customEl.classList.add("hidden");
+    }
+  };
+
+  selEl.addEventListener("change", () => {
+    if (selEl.value === "__custom__") {
+      customEl.classList.remove("hidden");
+      customEl.focus();
+    } else {
+      customEl.classList.add("hidden");
+    }
+  });
+
+  snapEl.addEventListener("change", () => {
+    const cur = selEl.value === "__custom__" ? customEl.value.trim() : selEl.value;
+    populateVersions(_mcManifestCache, cur);
+  });
+
+  if (mode === "edit" && profile) {
+    titleEl.textContent = "Editar perfil (.minecraft)";
+    nameEl.value = profile.name || "";
+    const ramInfo = getProfileRamInfo("minecraft", profile.raw_id);
+    ramEl.value = ramInfo && ramInfo.custom ? String(ramInfo.mb) : "";
+  } else {
+    titleEl.textContent = "Crear perfil (.minecraft)";
+    nameEl.value = "";
+    ramEl.value = "";
+  }
+
+  snapEl.checked = false;
+  populateVersions(_mcManifestCache, initialVer);
+  if (!_mcManifestCache) {
+    _fetchMojangManifestVersions().then((list) => {
+      if (list && document.body.contains(modal)) {
+        const cur = selEl.value === "__custom__" ? customEl.value.trim() : selEl.value;
+        populateVersions(list, cur);
+      }
+    });
+  }
+
+  saveBtn.addEventListener("click", async () => {
+    errEl.textContent = "";
+    const nm = nameEl.value.trim();
+    const ver = selEl.value === "__custom__" ? customEl.value.trim() : selEl.value;
+    const ramRaw = ramEl.value.trim();
+    const ramVal = ramRaw ? parseInt(ramRaw, 10) : null;
+    if (!nm) {
+      errEl.textContent = "Escribe un nombre para el perfil.";
+      return;
+    }
+    if (!ver) {
+      errEl.textContent = "Elige o escribe una versi\u00f3n de Minecraft.";
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const res =
+        mode === "edit" && profile
+          ? await state.api.update_mc_profile(profile.raw_id, nm, ver, ramVal)
+          : await state.api.create_mc_profile(nm, ver, ramVal);
+      if (res && res.ok) {
+        if (res.state) state.boot = res.state;
+        closeModal();
+        renderAll();
+      } else {
+        errEl.textContent = (res && res.error) || "No se pudo guardar el perfil.";
+      }
+    } catch (_err) {
+      errEl.textContent = "Error guardando el perfil en .minecraft.";
+    } finally {
+      if (document.body.contains(saveBtn)) saveBtn.disabled = false;
+    }
+  });
+
+  setTimeout(() => nameEl.focus(), 40);
+}
+
+function openMcDeleteModal(profile) {
+  if (!profile) return;
+  const old = document.getElementById("modal-mc-delete");
+  if (old) old.remove();
+
+  const modal = document.createElement("div");
+  modal.id = "modal-mc-delete";
+  modal.className = "modal-backdrop";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.innerHTML = `
+    <div class="glass-card modal-card" style="width:min(420px,92vw)">
+      <h2 class="card-title" style="margin:0 0 10px">Eliminar perfil (.minecraft)</h2>
+      <p style="margin:0 0 12px;color:var(--text-muted);font-size:13.5px;line-height:1.45">
+        Se eliminar&aacute; <strong>${escapeHtml(profile.name || profile.raw_id)}</strong> de <code>launcher_profiles.json</code> (se guarda copia de seguridad en <code>.bak</code>). Tus mundos y archivos no se borran.
+      </p>
+      <div id="mcd-err" class="modal-error"></div>
+      <div class="modal-actions" style="margin-top:14px">
+        <button id="mcd-cancel" class="btn-ghost-sm" type="button">Cancelar</button>
+        <button id="mcd-confirm" class="btn-danger-xs" type="button" style="padding:8px 14px;font-size:13px">Eliminar</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+
+  const closeModal = () => modal.remove();
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeModal();
+  });
+  modal.querySelector("#mcd-cancel").addEventListener("click", closeModal);
+
+  const errEl = modal.querySelector("#mcd-err");
+  const confirmBtn = modal.querySelector("#mcd-confirm");
+  confirmBtn.addEventListener("click", async () => {
+    errEl.textContent = "";
+    confirmBtn.disabled = true;
+    try {
+      const res = await state.api.delete_mc_profile(profile.raw_id);
+      if (res && res.ok) {
+        if (res.state) state.boot = res.state;
+        closeModal();
+        renderAll();
+      } else {
+        errEl.textContent = (res && res.error) || "No se pudo eliminar el perfil.";
+      }
+    } catch (_err) {
+      errEl.textContent = "Error al eliminar el perfil.";
+    } finally {
+      if (document.body.contains(confirmBtn)) confirmBtn.disabled = false;
+    }
+  });
+}
+
+

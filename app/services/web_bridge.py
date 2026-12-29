@@ -14,6 +14,14 @@ import threading
 import time
 import base64
 import urllib.request
+from app.services.fabric_service import fetch_fabric_game_versions, fetch_fabric_loaders, prepare_fabric_command
+from app.services.modrinth_service import (
+    ModrinthError,
+    fetch_modpack_filters,
+    get_project_detail,
+    scan_instance_content_summary,
+    search_modpacks,
+)
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -206,6 +214,9 @@ class WebBridge:
             "accent_color": str(self._settings.get("accent_color") or "#7c5cff"),
             "show_skin_head": bool(self._settings.get("show_skin_head", True)),
             "skin_head_size": max(50, min(110, int(self._settings.get("skin_head_size") or 74))),
+            "allow_modrinth_appdata": bool(self._settings.get("allow_modrinth_appdata", False)),
+            "profile_ram_overrides": self._get_ram_overrides(),
+            "profile_loaders": self._get_profile_loaders(),
         }
 
         with self._lock:
@@ -263,6 +274,14 @@ class WebBridge:
         return {"ok": True}
 
     def set_profile_source(self, source: str) -> Dict[str, Any]:
+        if str(source or "").strip().lower() == "minecraft" and not getattr(self, "_in_mc_rescan", False):
+            self._in_mc_rescan = True
+            try:
+                self.rescan_minecraft()
+            except Exception:
+                pass
+            finally:
+                self._in_mc_rescan = False
         norm = "minecraft" if source == "minecraft" else "koda"
         self._settings.set("profile_source", norm)
         return {"ok": True, "state": self._build_state_dict()}
@@ -501,8 +520,444 @@ class WebBridge:
                 self._settings.set("skin_head_size", sz, auto_save=False)
             except (TypeError, ValueError):
                 pass
+        if "allow_modrinth_appdata" in patch:
+            self._settings.set("allow_modrinth_appdata", bool(patch["allow_modrinth_appdata"]), auto_save=False)
         self._settings.save()
         return {"ok": True, "state": self._build_state_dict()}
+
+    def _get_ram_overrides(self) -> Dict[str, int]:
+        raw = self._settings.get("profile_ram_overrides")
+        out: Dict[str, int] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(k, str):
+                    try:
+                        mb = int(v)
+                        if mb >= 512:
+                            out[k] = min(mb, self._max_ram_gb * 1024)
+                    except (TypeError, ValueError):
+                        pass
+        return out
+
+    def _get_profile_loaders(self) -> Dict[str, Dict[str, str]]:
+        raw = self._settings.get("profile_loaders")
+        out: Dict[str, Dict[str, str]] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(k, str) and isinstance(v, dict):
+                    ldr = str(v.get("loader") or "vanilla").lower()
+                    if ldr not in ("vanilla", "fabric"):
+                        ldr = "vanilla"
+                    lver = str(v.get("loader_version") or "").strip()
+                    out[k] = {"loader": ldr, "loader_version": lver}
+        return out
+
+    def _save_profile_loader(self, profile_id: str, loader: str, loader_version: str = "", *, auto_save: bool = True) -> None:
+        ldr = "fabric" if str(loader).lower() == "fabric" else "vanilla"
+        lver = str(loader_version or "").strip() if ldr == "fabric" else ""
+        data = self._get_profile_loaders()
+        data[str(profile_id)] = {"loader": ldr, "loader_version": lver}
+        self._settings.set("profile_loaders", data, auto_save=auto_save)
+
+    def _save_profile_ram(self, source: str, profile_id: str, ram_mb: Any, *, auto_save: bool = True) -> None:
+        prefix = "mc" if str(source).lower() == "minecraft" else "koda"
+        key = f"{prefix}:{profile_id}"
+        data = self._get_ram_overrides()
+        if ram_mb is None or ram_mb == "" or ram_mb is False:
+            data.pop(key, None)
+        else:
+            mb = max(512, min(int(ram_mb), self._max_ram_gb * 1024))
+            data[key] = mb
+        self._settings.set("profile_ram_overrides", data, auto_save=auto_save)
+
+    def get_fabric_game_versions(self) -> Dict[str, Any]:
+        if not hasattr(self, "_fabric_games_cache"):
+            self._fabric_games_cache = None
+        now = time.time()
+        if self._fabric_games_cache and (now - self._fabric_games_cache[0]) < 1800:
+            return {"ok": True, "versions": self._fabric_games_cache[1]}
+        try:
+            vers = fetch_fabric_game_versions()
+            self._fabric_games_cache = (now, vers)
+            return {"ok": True, "versions": vers}
+        except Exception as exc:
+            return {"ok": False, "versions": [], "error": str(exc)}
+
+    def _validate_fabric_game_version(self, mc_version: str) -> Optional[str]:
+        res = self.get_fabric_game_versions()
+        if res.get("ok") and res.get("versions"):
+            if mc_version not in res["versions"]:
+                return f"Fabric no est\u00e1 disponible para Minecraft {mc_version}."
+        return None
+
+    def get_fabric_loaders(self, mc_version: str) -> Dict[str, Any]:
+        if not hasattr(self, "_fabric_cache"):
+            self._fabric_cache = {}
+        ver = str(mc_version or "").strip()
+        if not ver:
+            return {"ok": True, "mc_version": ver, "loaders": []}
+        now = time.time()
+        cached = self._fabric_cache.get(ver)
+        if cached and (now - cached[0]) < 1800:
+            return {"ok": True, "mc_version": ver, "loaders": cached[1]}
+        try:
+            loaders = fetch_fabric_loaders(ver)
+            self._fabric_cache[ver] = (now, loaders)
+            return {"ok": True, "mc_version": ver, "loaders": loaders}
+        except Exception as exc:
+            return {"ok": False, "mc_version": ver, "loaders": [], "error": str(exc)}
+
+    def set_profile_ram(self, source: str, profile_id: str, ram_mb: Any = None) -> Dict[str, Any]:
+        try:
+            self._save_profile_ram(source, str(profile_id), ram_mb, auto_save=True)
+            return {"ok": True, "state": self._build_state_dict()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def create_koda_instance(
+        self,
+        name: str,
+        version_id: str,
+        loader: str = "vanilla",
+        loader_version: str = "",
+        ram_mb: Any = None,
+    ) -> Dict[str, Any]:
+        vid = str(version_id or "").strip()
+        if not vid:
+            return {"ok": False, "error": "Selecciona una versi\u00f3n de Minecraft."}
+        ldr = "fabric" if str(loader).lower() == "fabric" else "vanilla"
+        lver = str(loader_version or "").strip()
+        if ldr == "fabric" and not lver:
+            return {"ok": False, "error": "Selecciona una versi\u00f3n de Fabric Loader."}
+        if ldr == "fabric":
+            f_err = self._validate_fabric_game_version(vid)
+            if f_err:
+                return {"ok": False, "error": f_err}
+        prof, err = self._pm.create_profile(str(name or ""))
+        if err or not prof:
+            return {"ok": False, "error": err or "No se pudo crear la instancia."}
+        pid = str(prof["id"])
+        self._pm.select_profile(pid)
+        self._settings.set_version_for_profile(pid, vid)
+        self._save_profile_loader(pid, ldr, lver, auto_save=False)
+        if ram_mb is not None and ram_mb != "":
+            self._save_profile_ram("koda", pid, ram_mb, auto_save=False)
+        self._settings.save()
+        if prof.get("instance_dir"):
+            (Path(prof["instance_dir"]) / "mods").mkdir(parents=True, exist_ok=True)
+        return {"ok": True, "state": self._build_state_dict()}
+
+    def update_koda_instance(
+        self,
+        profile_id: str,
+        name: str,
+        version_id: str,
+        loader: str = "vanilla",
+        loader_version: str = "",
+        ram_mb: Any = None,
+    ) -> Dict[str, Any]:
+        pid = str(profile_id or "").strip()
+        cur = self._pm.get_profile(pid)
+        if not cur:
+            return {"ok": False, "error": "No se encontr\u00f3 el perfil."}
+        new_name = str(name or "").strip()
+        if not new_name:
+            return {"ok": False, "error": "El nombre no puede estar vac\u00edo."}
+        if new_name != cur.get("name"):
+            ok, err = self._pm.update_profile_name(pid, new_name)
+            if not ok:
+                return {"ok": False, "error": err or "No se pudo renombrar el perfil."}
+        vid = str(version_id or "").strip()
+        if not vid:
+            return {"ok": False, "error": "Selecciona una versi\u00f3n de Minecraft."}
+        ldr = "fabric" if str(loader).lower() == "fabric" else "vanilla"
+        lver = str(loader_version or "").strip()
+        if ldr == "fabric" and not lver:
+            return {"ok": False, "error": "Selecciona una versi\u00f3n de Fabric Loader."}
+        if ldr == "fabric":
+            f_err = self._validate_fabric_game_version(vid)
+            if f_err:
+                return {"ok": False, "error": f_err}
+        self._settings.set_version_for_profile(pid, vid)
+        self._save_profile_loader(pid, ldr, lver, auto_save=False)
+        self._save_profile_ram("koda", pid, ram_mb, auto_save=False)
+        self._settings.save()
+        return {"ok": True, "state": self._build_state_dict()}
+
+    def open_active_mods_folder(self) -> Dict[str, Any]:
+        has_mc = bool(self._mc_scan and self._mc_scan.exists and self._mc_scan.profiles)
+        src = str(self._settings.get("profile_source") or "minecraft")
+        if src == "minecraft" and not has_mc:
+            src = "koda"
+        if src == "minecraft":
+            if not bool(self._settings.get("allow_modrinth_appdata", False)):
+                return {"ok": False, "error": "Modrinth est\u00e1 bloqueado para .minecraft en Configuraci\u00f3n."}
+            prof = self._find_mc_profile(str(self._settings.get("last_mc_profile_id") or ""))
+            if prof is None:
+                return {"ok": False, "error": "No hay perfil seleccionado."}
+            target = Path(prof.game_dir) / "mods"
+        else:
+            sel = None if self._pm.load_error else self._pm.get_selected_profile()
+            if sel and sel.get("instance_dir"):
+                target = Path(sel["instance_dir"]) / "mods"
+            else:
+                vid = self._settings.get_version_for_profile(sel.get("id") if sel else None)
+                target = self._runtime_root / "instances" / vid / "mods"
+        target.mkdir(parents=True, exist_ok=True)
+        return {"ok": _open_path_in_os(target)}
+
+    def _resolve_profile_game_dir(self, source: str, profile_id: str) -> tuple[Optional[Path], Optional[str]]:
+        src = str(source or "koda").lower()
+        pid = str(profile_id or "").strip()
+        if src == "minecraft":
+            prof = self._find_mc_profile(pid)
+            if prof is None:
+                return None, "No se encontr\u00f3 el perfil en .minecraft."
+            return Path(prof.game_dir), None
+        sel = self._pm.get_profile(pid) if (pid and not self._pm.load_error) else None
+        if not sel:
+            return None, "No se encontr\u00f3 la instancia en KodaLauncher."
+        if sel.get("instance_dir"):
+            return Path(sel["instance_dir"]), None
+        vid = self._settings.get_version_for_profile(sel.get("id"))
+        return self._runtime_root / "instances" / vid, None
+
+    def inspect_instance_content(self, source: str, profile_id: str) -> Dict[str, Any]:
+        src = str(source or "koda").lower()
+        if src == "minecraft" and not bool(self._settings.get("allow_modrinth_appdata", False)):
+            return {"ok": True, "locked": True, "summary": None}
+        g_dir, err = self._resolve_profile_game_dir(src, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "No se pudo resolver la carpeta."}
+        return {"ok": True, "locked": False, "summary": scan_instance_content_summary(g_dir)}
+
+    def open_instance_subfolder(self, source: str, profile_id: str, subfolder: str = "") -> Dict[str, Any]:
+        sub = str(subfolder or "").strip().lower()
+        if sub not in ("", "mods", "resourcepacks", "shaderpacks", "saves"):
+            return {"ok": False, "error": "Subcarpeta no permitida."}
+        src = str(source or "koda").lower()
+        if src == "minecraft" and sub != "" and not bool(self._settings.get("allow_modrinth_appdata", False)):
+            return {"ok": False, "error": "Modrinth est\u00e1 bloqueado para .minecraft en Configuraci\u00f3n."}
+        g_dir, err = self._resolve_profile_game_dir(src, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "No se pudo resolver la carpeta."}
+        target = (g_dir / sub) if sub else g_dir
+        target.mkdir(parents=True, exist_ok=True)
+        return {"ok": _open_path_in_os(target)}
+
+    def get_modpack_filters(self) -> Dict[str, Any]:
+        if not hasattr(self, "_mp_filters_cache"):
+            self._mp_filters_cache = None
+        now = time.time()
+        if self._mp_filters_cache and (now - self._mp_filters_cache[0]) < 1800:
+            return {"ok": True, **self._mp_filters_cache[1]}
+        try:
+            data = fetch_modpack_filters()
+            self._mp_filters_cache = (now, data)
+            return {"ok": True, **data}
+        except ModrinthError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": f"Error cargando filtros: {exc}"}
+
+    def search_modpacks(
+        self,
+        query: str = "",
+        version: str = "",
+        loader: str = "",
+        category: str = "",
+        sort: str = "downloads",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        if not hasattr(self, "_mp_search_cache"):
+            self._mp_search_cache = {}
+        key = (
+            str(query or "").strip().lower(),
+            str(version or "").strip(),
+            str(loader or "").strip().lower(),
+            str(category or "").strip().lower(),
+            str(sort or "downloads"),
+            int(limit or 20),
+            int(offset or 0),
+        )
+        now = time.time()
+        cached = self._mp_search_cache.get(key)
+        if cached and (now - cached[0]) < 120:
+            return {"ok": True, **cached[1]}
+        try:
+            data = search_modpacks(
+                query=query,
+                version=version,
+                loader=loader,
+                category=category,
+                sort=sort,
+                limit=limit,
+                offset=offset,
+            )
+            if len(self._mp_search_cache) > 40:
+                self._mp_search_cache.clear()
+            self._mp_search_cache[key] = (now, data)
+            return {"ok": True, **data}
+        except ModrinthError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": f"Error buscando modpacks: {exc}"}
+
+    def get_modpack_detail(self, project_id: str, version: str = "", loader: str = "") -> Dict[str, Any]:
+        try:
+            data = get_project_detail(project_id, version=version, loader=loader)
+            return {"ok": True, **data}
+        except ModrinthError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": f"Error cargando modpack: {exc}"}
+
+    def open_modrinth_url(self, url: str) -> Dict[str, Any]:
+        safe = str(url or "").strip()
+        if not safe.startswith("https://modrinth.com/"):
+            return {"ok": False, "error": "URL no permitida."}
+        try:
+            return {"ok": bool(webbrowser.open(safe))}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _get_mc_root_dir(self) -> Path:
+        import os
+        for attr in ("_mc_dir", "_mc_root", "_appdata_mc", "_minecraft_dir"):
+            val = getattr(self, attr, None)
+            if val:
+                return Path(val)
+        for obj_attr in ("_mc", "_mc_scan", "_mc_scanner"):
+            obj = getattr(self, obj_attr, None)
+            if obj is not None:
+                for p_attr in ("minecraft_dir", "mc_dir", "root", "base_dir", "path"):
+                    pv = getattr(obj, p_attr, None)
+                    if pv:
+                        return Path(pv)
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / ".minecraft"
+        return Path.home() / "AppData" / "Roaming" / ".minecraft"
+
+    def get_mc_folder_status(self) -> Dict[str, Any]:
+        import json as _json
+        mc_dir = self._get_mc_root_dir()
+        exists = mc_dir.is_dir()
+        has_versions = (mc_dir / "versions").is_dir() if exists else False
+        lp = mc_dir / "launcher_profiles.json"
+        has_lp = lp.is_file() if exists else False
+        profiles_count = 0
+        lp_corrupt = False
+        if has_lp:
+            try:
+                data = _json.loads(lp.read_text(encoding="utf-8"))
+                profs = data.get("profiles") if isinstance(data, dict) else None
+                if isinstance(profs, dict):
+                    profiles_count = len(profs)
+            except Exception:
+                lp_corrupt = True
+        return {
+            "ok": True,
+            "path": str(mc_dir),
+            "exists": exists,
+            "has_versions": has_versions,
+            "has_launcher_profiles": has_lp,
+            "profiles_count": profiles_count,
+            "lp_corrupt": lp_corrupt,
+        }
+
+    def open_mc_root_folder(self) -> Dict[str, Any]:
+        mc_dir = self._get_mc_root_dir()
+        target = mc_dir if mc_dir.is_dir() else mc_dir.parent
+        target.mkdir(parents=True, exist_ok=True)
+        return {"ok": _open_path_in_os(target)}
+
+    def init_minecraft_dir(self) -> Dict[str, Any]:
+        import json as _json
+        from datetime import datetime, timezone
+
+        mc_dir = self._get_mc_root_dir()
+        created_folder = not mc_dir.is_dir()
+        created_profiles = False
+        try:
+            mc_dir.mkdir(parents=True, exist_ok=True)
+            for sub in ("versions", "saves", "resourcepacks"):
+                (mc_dir / sub).mkdir(parents=True, exist_ok=True)
+
+            lp = mc_dir / "launcher_profiles.json"
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            default_profile = {
+                "created": now_iso,
+                "icon": "Grass",
+                "lastUsed": now_iso,
+                "lastVersionId": "latest-release",
+                "name": "\u00daltima versi\u00f3n",
+                "type": "latest-release",
+            }
+            if not lp.exists():
+                payload = {
+                    "profiles": {"latest-release": default_profile},
+                    "settings": {
+                        "crashAssistance": False,
+                        "enableAdvanced": False,
+                        "enableAnalytics": False,
+                        "enableHistorical": False,
+                        "enableReleases": True,
+                        "enableSnapshots": False,
+                        "keepLauncherOpen": False,
+                        "profileSorting": "ByLastPlayed",
+                        "showGameLog": False,
+                        "showMenu": False,
+                        "soundOn": False,
+                    },
+                    "version": 3,
+                }
+                lp.write_text(_json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+                created_profiles = True
+            else:
+                try:
+                    data = _json.loads(lp.read_text(encoding="utf-8"))
+                except Exception:
+                    return {
+                        "ok": False,
+                        "error": "launcher_profiles.json existe pero est\u00e1 da\u00f1ado. Ren\u00f3mbralo o haz copia antes de inicializar.",
+                    }
+                if not isinstance(data, dict):
+                    return {
+                        "ok": False,
+                        "error": "launcher_profiles.json tiene un formato inesperado.",
+                    }
+                profs = data.get("profiles")
+                if not isinstance(profs, dict) or len(profs) == 0:
+                    bak = mc_dir / "launcher_profiles.json.bak"
+                    if not bak.exists():
+                        bak.write_bytes(lp.read_bytes())
+                    data["profiles"] = {"latest-release": default_profile}
+                    data.setdefault("settings", {})
+                    data.setdefault("version", 3)
+                    lp.write_text(_json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                    created_profiles = True
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo crear .minecraft: {exc}"}
+
+        scan_res = self.rescan_minecraft()
+        status = self.get_mc_folder_status()
+        if isinstance(scan_res, dict):
+            return {
+                **scan_res,
+                "created_folder": created_folder,
+                "created_profiles": created_profiles,
+                "path": str(mc_dir),
+                "mc_status": status,
+            }
+        return {
+            "ok": True,
+            "created_folder": created_folder,
+            "created_profiles": created_profiles,
+            "path": str(mc_dir),
+            "mc_status": status,
+        }
 
     def scan_javas(self) -> Dict[str, Any]:
         rts = discover_javas()
@@ -585,7 +1040,12 @@ class WebBridge:
         if src == "minecraft" and not has_mc:
             src = "koda"
 
-        ram_mb = max(512, int(self._settings.get("max_memory_mb") or 4096))
+        global_ram_mb = max(512, int(self._settings.get("max_memory_mb") or 4096))
+        ram_overrides = self._get_ram_overrides()
+        ram_is_custom = False
+        ram_mb = global_ram_mb
+        koda_loader = "vanilla"
+        koda_loader_ver = ""
         res_tuple = _parse_resolution(str(self._settings.get("resolution") or "1280x720"))
 
         if src == "minecraft":
@@ -596,12 +1056,25 @@ class WebBridge:
                 self._set_status(prof.notes, error=True)
                 return {"ok": False, "error": prof.notes}
             display_name = prof.name
+            rkey = f"mc:{prof.raw_id}"
+            if rkey in ram_overrides:
+                ram_mb = ram_overrides[rkey]
+                ram_is_custom = True
         else:
             sel = None if self._pm.load_error else self._pm.get_selected_profile()
             sel_id = sel.get("id") if sel else None
             vid = self._settings.get_version_for_profile(sel_id)
             prof = None
             display_name = sel.get("name") if sel else vid
+            if sel_id:
+                rkey = f"koda:{sel_id}"
+                if rkey in ram_overrides:
+                    ram_mb = ram_overrides[rkey]
+                    ram_is_custom = True
+                lcfg = self._get_profile_loaders().get(str(sel_id))
+                if lcfg:
+                    koda_loader = lcfg.get("loader", "vanilla")
+                    koda_loader_ver = lcfg.get("loader_version", "")
 
         with self._lock:
             self._log_lines = []
@@ -618,7 +1091,8 @@ class WebBridge:
                 valid_acc = self._auth.ensure_valid_session(active_acc.uuid)
                 auth_kwargs = self._auth.to_launch_kwargs(valid_acc)
                 self._append_log(f"[Koda] Sesi\u00f3n Microsoft verificada: {valid_acc.username}")
-                self._append_log(f"[Koda] Perfil: {display_name} | RAM global: {ram_mb} MB")
+                ram_tag = "RAM perfil" if ram_is_custom else "RAM global"
+                self._append_log(f"[Koda] Perfil: {display_name} | {ram_tag}: {ram_mb} MB")
 
                 if prof is not None and prof.status != "dynamic":
                     plan = prepare_external_command(
@@ -645,15 +1119,28 @@ class WebBridge:
                         target_vid = self._settings.get_version_for_profile(sel_inner.get("id") if sel_inner else None)
                         target_dir = Path(sel_inner["instance_dir"]) if (sel_inner and sel_inner.get("instance_dir")) else None
 
-                    plan = prepare_and_build_command(
-                        target_vid,
-                        runtime_root=self._runtime_root,
-                        game_dir=target_dir,
-                        max_memory_mb=ram_mb,
-                        resolution=res_tuple,
-                        **auth_kwargs,
-                    )
-                    safe_ver = target_vid.replace("/", "_")
+                    if prof is None and koda_loader == "fabric" and koda_loader_ver:
+                        self._append_log(f"[Koda] Preparando Fabric {koda_loader_ver} sobre {target_vid}...")
+                        plan = prepare_fabric_command(
+                            target_vid,
+                            koda_loader_ver,
+                            runtime_root=self._runtime_root,
+                            game_dir=target_dir,
+                            max_memory_mb=ram_mb,
+                            resolution=res_tuple,
+                            **auth_kwargs,
+                        )
+                        safe_ver = plan.version_id.replace("/", "_")
+                    else:
+                        plan = prepare_and_build_command(
+                            target_vid,
+                            runtime_root=self._runtime_root,
+                            game_dir=target_dir,
+                            max_memory_mb=ram_mb,
+                            resolution=res_tuple,
+                            **auth_kwargs,
+                        )
+                        safe_ver = target_vid.replace("/", "_")
 
                 dt = time.time() - t0
                 bits = "64-bit" if plan.java_runtime.is_64bit else "32-bit"
@@ -723,3 +1210,128 @@ class WebBridge:
 
         threading.Thread(target=worker, daemon=True).start()
         return {"ok": True}
+
+    def _load_mc_launcher_profiles(self) -> tuple[Optional[Path], Optional[Dict[str, Any]], Optional[str]]:
+        import json as _json
+        mc_dir = self._get_mc_root_dir()
+        lp = mc_dir / "launcher_profiles.json"
+        if not lp.is_file():
+            return None, None, "No existe launcher_profiles.json en .minecraft."
+        try:
+            data = _json.loads(lp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return None, None, f"No se pudo leer launcher_profiles.json: {exc}"
+        if not isinstance(data, dict):
+            return None, None, "Formato inv\u00e1lido en launcher_profiles.json."
+        if not isinstance(data.get("profiles"), dict):
+            data["profiles"] = {}
+        return lp, data, None
+
+    def _save_mc_launcher_profiles(self, lp: Path, data: Dict[str, Any]) -> None:
+        import json as _json
+        bak = lp.with_suffix(".json.bak")
+        if lp.is_file() and not bak.exists():
+            bak.write_bytes(lp.read_bytes())
+        lp.write_text(_json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def create_mc_profile(self, name: str, version_id: str, ram_mb: Optional[int] = None) -> Dict[str, Any]:
+        import uuid as _uuid
+        from datetime import datetime, timezone
+
+        clean_name = str(name or "").strip()
+        clean_ver = str(version_id or "").strip() or "latest-release"
+        if not clean_name:
+            return {"ok": False, "error": "Escribe un nombre para el perfil."}
+
+        lp, data, err = self._load_mc_launcher_profiles()
+        if err or lp is None or data is None:
+            return {"ok": False, "error": err or "No se pudo abrir launcher_profiles.json."}
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        pid = _uuid.uuid4().hex
+        entry: Dict[str, Any] = {
+            "created": now_iso,
+            "icon": "Grass",
+            "lastUsed": now_iso,
+            "lastVersionId": clean_ver,
+            "name": clean_name,
+            "type": "latest-release" if clean_ver == "latest-release" else ("latest-snapshot" if clean_ver == "latest-snapshot" else "custom"),
+        }
+        data["profiles"][pid] = entry
+        try:
+            self._save_mc_launcher_profiles(lp, data)
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo guardar el perfil: {exc}"}
+
+        if ram_mb is not None:
+            try:
+                mb_int = int(ram_mb)
+                if mb_int >= 512:
+                    self._settings.set_profile_ram("minecraft", pid, mb_int)
+            except Exception:
+                pass
+
+        return self.rescan_minecraft()
+
+    def update_mc_profile(self, raw_id: str, name: str, version_id: str, ram_mb: Optional[int] = None) -> Dict[str, Any]:
+        pid = str(raw_id or "").strip()
+        clean_name = str(name or "").strip()
+        clean_ver = str(version_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "Perfil inv\u00e1lido."}
+        if not clean_name:
+            return {"ok": False, "error": "Escribe un nombre para el perfil."}
+
+        lp, data, err = self._load_mc_launcher_profiles()
+        if err or lp is None or data is None:
+            return {"ok": False, "error": err or "No se pudo abrir launcher_profiles.json."}
+
+        if pid not in data["profiles"]:
+            return {"ok": False, "error": "No se encontr\u00f3 el perfil en launcher_profiles.json."}
+
+        entry = data["profiles"][pid]
+        if not isinstance(entry, dict):
+            entry = {}
+            data["profiles"][pid] = entry
+        entry["name"] = clean_name
+        if clean_ver:
+            entry["lastVersionId"] = clean_ver
+            if clean_ver in ("latest-release", "latest-snapshot"):
+                entry["type"] = clean_ver
+            elif entry.get("type") in ("latest-release", "latest-snapshot"):
+                entry["type"] = "custom"
+
+        try:
+            self._save_mc_launcher_profiles(lp, data)
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo actualizar el perfil: {exc}"}
+
+        if ram_mb is not None:
+            try:
+                mb_int = int(ram_mb)
+                if mb_int >= 512:
+                    self._settings.set_profile_ram("minecraft", pid, mb_int)
+            except Exception:
+                pass
+
+        return self.rescan_minecraft()
+
+    def delete_mc_profile(self, raw_id: str) -> Dict[str, Any]:
+        pid = str(raw_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "Perfil inv\u00e1lido."}
+
+        lp, data, err = self._load_mc_launcher_profiles()
+        if err or lp is None or data is None:
+            return {"ok": False, "error": err or "No se pudo abrir launcher_profiles.json."}
+
+        if pid not in data["profiles"]:
+            return {"ok": False, "error": "No se encontr\u00f3 el perfil en launcher_profiles.json."}
+
+        del data["profiles"][pid]
+        try:
+            self._save_mc_launcher_profiles(lp, data)
+        except Exception as exc:
+            return {"ok": False, "error": f"No se pudo eliminar el perfil: {exc}"}
+
+        return self.rescan_minecraft()

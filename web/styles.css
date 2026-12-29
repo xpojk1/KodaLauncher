@@ -2448,7 +2448,7 @@ transition: opacity 0.16s ease, transform 0.16s ease;
 .koda-skin-crowded {
   opacity: 0 !important;
   pointer-events: none !important;
-  transform: translateY(-6px) scale(0.92);
+  transform: translateX(-50%) translateY(-6px) scale(0.92);
 }
 
 /* Tarjeta estado vacio .minecraft */

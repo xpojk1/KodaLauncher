@@ -2863,15 +2863,17 @@ function scheduleSkinClearance() {
 }
 
 function updateSkinClearance() {
-  const views = ["view-home", "view-instance", "view-modpacks", "view-settings"];
+  const views = ["view-home", "view-instance", "view-modpacks", "view-worlds", "view-settings"];
   const activeId =
     state.activeView === "instance"
       ? "view-instance"
       : state.activeView === "modpacks"
         ? "view-modpacks"
-        : state.activeView === "settings"
-          ? "view-settings"
-          : "view-home";
+        : state.activeView === "worlds"
+          ? "view-worlds"
+          : state.activeView === "settings"
+            ? "view-settings"
+            : "view-home";
 
   // Limpiar vistas no activas
   views.forEach((vid) => {
@@ -2946,7 +2948,9 @@ function updateSkinClearance() {
       activeViewEl.style.paddingRight = "";
       delete activeViewEl.dataset.kodaPadApplied;
     }
-    headEl.classList.toggle("koda-skin-crowded", viewRect.width < 1050);
+    const hostEl = activeViewEl.parentElement;
+    const availW = Math.max(viewRect.width, hostEl ? hostEl.getBoundingClientRect().width : 0);
+    headEl.classList.toggle("koda-skin-crowded", availW < 1050);
     return;
   }
 

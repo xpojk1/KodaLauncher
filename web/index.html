@@ -251,9 +251,6 @@
             <p id="kw-dir-label" class="kw-dir-sub">Cargando carpeta...</p>
           </div>
           <div class="kw-controls">
-            <div class="kw-src-seg" role="tablist">
-              
-            </div>
             <select id="kw-profile-select" class="text-input kw-prof-sel" aria-label="Carpeta o instancia"></select>
             <button id="kw-refresh-btn" class="btn-ghost-sm" type="button">Actualizar</button>
           </div>
@@ -272,9 +269,9 @@
           </button>
         </div>
 
-        
-          <div id="kw-global-backup-banner" class="kw-backup-banner hidden"></div>
-          <div id="kw-panel-worlds" class="kw-panel active">
+        <div id="kw-global-backup-banner" class="kw-backup-banner hidden"></div>
+
+        <div id="kw-panel-worlds" class="kw-panel active">
           <div class="kw-worlds-grid">
             <div id="kw-worlds-list" class="kw-worlds-list"></div>
             <aside id="kw-world-detail" class="kw-detail-card">
@@ -303,17 +300,6 @@
               <div class="kw-pack-banner-title">Resource Packs instalados (<code>resourcepacks/</code>)</div>
               <div class="kw-pack-banner-sub">Arrastra tus paquetes de texturas <code>.zip</code> o carpetas aqu&iacute;.</div>
             </div>
-        </div>
-                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                  <select id="kw-backup-world-select" class="select-sm" title="Mundo a respaldar"></select>
-                  <button id="kw-backups-run-btn" class="btn-primary-sm" type="button">Respaldar ahora</button>
-                  <button id="kw-backups-open-btn" class="btn-ghost-sm" type="button">Abrir backups/</button>
-                </div>
-              </div>
-              <div id="kw-backups-progress-slot"></div>
-              <div id="kw-backups-all-list"></div>
-            </div>
-          </div>
             <button id="kw-open-rp-btn" class="btn-primary-sm kw-open-btn" type="button">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
               <span>Abrir carpeta de Resource Packs</span>
@@ -321,16 +307,25 @@
           </div>
           <div id="kw-rp-list" class="kw-packs-list"></div>
         </div>
-              </div>
 
-          <div id="kw-panel-backups" class="kw-panel">
-            <div class="glass-card kw-backups-card">
-              <div class="kw-backup-head" style="margin-bottom:12px">
-                <div>
-                  <h3 class="card-title" style="margin:0">Respaldos (.zip)</h3>
-                  <div id="kw-backups-dir-label" class="kw-dir-sub"></div>
-                </div>
+        <div id="kw-panel-backups" class="kw-panel">
+          <div class="glass-card kw-backups-card">
+            <div class="kw-backups-head">
+              <div>
+                <h3 class="card-title" style="margin:0">Respaldos (.zip)</h3>
+                <div id="kw-backups-dir-label" class="kw-dir-sub"></div>
+              </div>
+              <div class="kw-backups-actions">
+                <select id="kw-backup-world-select" class="text-input kw-backup-world-sel" title="Mundo a respaldar" aria-label="Mundo a respaldar"></select>
+                <button id="kw-backups-run-btn" class="btn-primary-sm" type="button">Respaldar ahora</button>
+                <button id="kw-backups-open-btn" class="btn-ghost-sm" type="button">Abrir backups/</button>
+              </div>
+            </div>
+            <div id="kw-backups-progress-slot"></div>
+            <div id="kw-backups-all-list"></div>
           </div>
+        </div>
+        </div>
       </section>
       <section id="view-settings" class="view">
           <div class="section-hdr">

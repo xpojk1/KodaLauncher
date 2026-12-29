@@ -3306,3 +3306,27 @@ transition: opacity 0.16s ease, transform 0.16s ease;
   margin-top: 8px;
 }
 .kw-backups-meta { font-size: 12px; color: var(--text-muted, #9aa0b4); white-space: nowrap; }
+/* === Respaldos: header y selector alineados === */
+.kw-backups-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.kw-backups-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.kw-backup-world-sel {
+  min-width: 190px;
+  max-width: 280px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+#kw-backups-progress-slot:not(:empty) {
+  margin-bottom: 10px;
+}

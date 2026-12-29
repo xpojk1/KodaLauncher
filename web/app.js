@@ -3720,8 +3720,8 @@ function _kwSetTab(tab) {
     ["worlds", "kw-tab-worlds", "kw-panel-worlds", "Abrir carpeta saves"],
     ["shaders", "kw-tab-shaders", "kw-panel-shaders", "Abrir carpeta Shaders"],
     ["resourcepacks", "kw-tab-resourcepacks", "kw-panel-resourcepacks", "Abrir carpeta Resource Packs"],
+    ["backups", "kw-tab-backups", "kw-panel-backups", "Abrir carpeta backups"],
   ];
-  map.push(["backups", "kw-tab-backups", "kw-panel-backups", "Abrir carpeta backups"]);
   map.forEach(([key, btnId, pnlId, lbl]) => {
     const b = document.getElementById(btnId);
     const p = document.getElementById(pnlId);
@@ -3732,17 +3732,10 @@ function _kwSetTab(tab) {
       if (openLbl) openLbl.textContent = lbl;
     }
   });
-  const pBkp = document.getElementById("kw-panel-backups");
-  const pRp = document.getElementById("kw-panel-resourcepacks");
-  const pSh = document.getElementById("kw-panel-shaders");
-  const pW = document.getElementById("kw-panel-worlds");
   if (tab === "backups") {
-    [pW, pSh, pRp].forEach((el) => el && el.classList.remove("active"));
-    if (pBkp) pBkp.classList.add("active");
-  } else if (pBkp) {
-    pBkp.classList.remove("active");
+    _kwRenderBackupsTabStatus();
+    _kwLoadAllBackups();
   }
-    if (tab === "backups") _kwLoadAllBackups();
 }
 
 function _kwUpdateSrcButtons() {
@@ -3829,7 +3822,45 @@ function _kwScheduleBackupNoticeClear(ms = 7000) {
 }
 
 
+let _kwBkpReqSeq = 0;
+let _kwBkpLastKey = "";
+
+function _kwRenderBackupsTabStatus() {
+  const runBtn = document.getElementById("kw-backups-run-btn");
+  const sel = document.getElementById("kw-backup-world-select");
+  const slot = document.getElementById("kw-backups-progress-slot");
+  const worlds = (_kwState.data && _kwState.data.worlds) || [];
+  const b = _kwState.backupInfo;
+  const isRunning = Boolean(b && b.status === "running");
+
+  if (runBtn) runBtn.disabled = !worlds.length || isRunning;
+  if (sel) sel.disabled = !worlds.length || isRunning;
+  if (!slot) return;
+
+  if (!b) {
+    slot.innerHTML = "";
+    return;
+  }
+  if (b.status === "running") {
+    const label = b.message || b.stage || `Respaldando ${b.world_folder || "mundo"}...`;
+    slot.innerHTML = `<div class="kw-backup-msg" style="padding:9px 12px;border-radius:10px;background:rgba(124,92,255,0.12);border:1px solid rgba(124,92,255,0.35)"><span>${escapeHtml(label)}</span><button id="kw-allbkp-cancel-btn" class="btn-ghost-xs" type="button">Cancelar</button></div>`;
+    const cb = slot.querySelector("#kw-allbkp-cancel-btn");
+    if (cb) cb.addEventListener("click", () => state.api.cancel_world_backup());
+  } else if (b.status === "done") {
+    slot.innerHTML = `<div class="kw-backup-ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0"><span>Respaldo guardado: ${escapeHtml(b.zip_name || "")} (${escapeHtml(b.zip_size_str || "")})</span><button id="kw-allbkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+    const db = slot.querySelector("#kw-allbkp-dismiss-btn");
+    if (db) db.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); _kwRenderBackupsTabStatus(); });
+  } else if (b.status === "error" || b.status === "cancelled") {
+    slot.innerHTML = `<div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0"><span>${escapeHtml(b.error || "No se pudo completar el respaldo.")}</span><button id="kw-allbkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+    const db = slot.querySelector("#kw-allbkp-dismiss-btn");
+    if (db) db.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); _kwRenderBackupsTabStatus(); });
+  } else {
+    slot.innerHTML = "";
+  }
+}
+
 async function _kwLoadAllBackups() {
+  const reqSeq = ++_kwBkpReqSeq;
   const listEl = document.getElementById("kw-backups-all-list");
   const dirLbl = document.getElementById("kw-backups-dir-label");
   const sel = document.getElementById("kw-backup-world-select");
@@ -3838,20 +3869,29 @@ async function _kwLoadAllBackups() {
 
   const worlds = (_kwState.data && _kwState.data.worlds) || [];
   if (sel) {
+    const prevSel = sel.value;
     sel.innerHTML = worlds.length
       ? worlds.map((w) => `<option value="${escapeHtml(w.folder)}">${escapeHtml(w.name || w.folder)} (${escapeHtml(w.folder)})</option>`).join("")
       : `<option value="">Sin mundos en saves/</option>`;
-    if (_kwState.selectedWorld && worlds.some((w) => w.folder === _kwState.selectedWorld)) {
+    if (prevSel && worlds.some((w) => w.folder === prevSel)) {
+      sel.value = prevSel;
+    } else if (_kwState.selectedWorld && worlds.some((w) => w.folder === _kwState.selectedWorld)) {
       sel.value = _kwState.selectedWorld;
     }
   }
+  _kwRenderBackupsTabStatus();
 
-  listEl.innerHTML = `<div class="kw-empty-list">Cargando respaldos...</div>`;
+  const srcKey = `${_kwState.source}|${_kwState.profileId}`;
+  if (srcKey !== _kwBkpLastKey || !listEl.children.length) {
+    listEl.innerHTML = `<div class="kw-empty-list">Cargando respaldos...</div>`;
+  }
   const res = await state.api.list_all_backups(_kwState.source, _kwState.profileId);
+  if (reqSeq !== _kwBkpReqSeq) return;
   if (!res || !res.ok) {
     listEl.innerHTML = `<div class="kw-empty-list">${escapeHtml((res && res.error) || "No se pudieron leer los respaldos.")}</div>`;
     return;
   }
+  _kwBkpLastKey = srcKey;
   if (dirLbl) dirLbl.textContent = res.backups_dir || "";
   if (cntEl) cntEl.textContent = String(res.count || 0);
 
@@ -3954,6 +3994,7 @@ function _kwRenderBackupUI() {
       _kwRenderBackupUI();
     });
   }
+  if (typeof _kwRenderBackupsTabStatus === "function") _kwRenderBackupsTabStatus();
 }
 
 function _kwStartBackupPolling() {
@@ -3973,8 +4014,11 @@ function _kwStartBackupPolling() {
         if (info.status === "done" || info.status === "cancelled") {
           _kwScheduleBackupNoticeClear(info.status === "done" ? 7000 : 4000);
         }
-        if (prevStatus === "running" && info.status === "done" && info.world_folder === _kwState.selectedWorld) {
-          _kwSelectWorld(info.world_folder, true);
+        if (prevStatus === "running" && info.status === "done") {
+          if (typeof _kwLoadAllBackups === "function") _kwLoadAllBackups();
+          if (info.world_folder === _kwState.selectedWorld) {
+            _kwSelectWorld(info.world_folder, true);
+          }
         }
       }
     } catch (_err) {}
@@ -4210,6 +4254,7 @@ async function _kwLoadOverview(forcedSource = "") {
     if (cw) cw.textContent = String(worlds.length);
     if (cs) cs.textContent = String(shaders.length);
     if (cr) cr.textContent = String(rps.length);
+    if (typeof _kwLoadAllBackups === "function") _kwLoadAllBackups();
 
     const listEl = document.getElementById("kw-worlds-list");
     const detailEl = document.getElementById("kw-world-detail");

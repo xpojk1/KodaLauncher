@@ -7,6 +7,15 @@ const ACCENT_PRESETS = [
   { name: "\u00c1mbar", hex: "#f59e0b" },
 ];
 
+const ACCOUNT_PRESETS = [
+  "#7c5cff",
+  "#06b6d4",
+  "#22c55e",
+  "#f59e0b",
+  "#ec4899",
+  "#3b82f6",
+];
+
 const RES_OPTIONS = [
   { value: "Por defecto", label: "Por defecto" },
   { value: "1280x720", label: "1280x720" },
@@ -24,7 +33,25 @@ const state = {
   msPollTimer: null,
   msUri: "",
   accentTimer: null,
+  acctColorTimers: {},
   modalAction: null,
+};
+
+const skinCtrl = {
+  uuid: null,
+  cache: {},
+  yaw: -24,
+  pitch: -12,
+  velYaw: 0,
+  velPitch: 0,
+  dragging: false,
+  lastX: 0,
+  lastY: 0,
+  lastMoveTs: 0,
+  lastReleaseTs: 0,
+  lastFrameTs: 0,
+  rafId: null,
+  fallbackUrl: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -83,6 +110,311 @@ function cubeSvg(size, variant) {
   </svg>`;
 }
 
+/* ---------------------------------------------------------
+   Cabeza 3D CSS (Steve procedural como respaldo sin red)
+--------------------------------------------------------- */
+function getFallbackSteveUrl() {
+  if (skinCtrl.fallbackUrl) return skinCtrl.fallbackUrl;
+  const cv = document.createElement("canvas");
+  cv.width = 64;
+  cv.height = 64;
+  const ctx = cv.getContext("2d");
+
+  const skin = "#c99772";
+  const skinDark = "#b5825d";
+  const hair = "#3b2618";
+  const hairHi = "#4a3020";
+
+  // Top (8,0) y Bottom (16,0)
+  ctx.fillStyle = hair;
+  ctx.fillRect(8, 0, 8, 8);
+  ctx.fillStyle = hairHi;
+  ctx.fillRect(10, 2, 3, 2);
+  ctx.fillStyle = skinDark;
+  ctx.fillRect(16, 0, 8, 8);
+
+  // Right (0,8), Front (8,8), Left (16,8), Back (24,8)
+  ctx.fillStyle = skin;
+  ctx.fillRect(0, 8, 32, 8);
+  ctx.fillStyle = hair;
+  ctx.fillRect(24, 8, 8, 8);
+  ctx.fillRect(0, 8, 8, 4);
+  ctx.fillRect(0, 8, 3, 5);
+  ctx.fillRect(16, 8, 8, 4);
+  ctx.fillRect(21, 8, 3, 5);
+  ctx.fillRect(8, 8, 8, 2);
+  ctx.fillRect(8, 10, 1, 1);
+  ctx.fillRect(15, 10, 1, 1);
+
+  // Ojos, nariz y boca en Front (8,8)
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(9, 12, 1, 1);
+  ctx.fillRect(14, 12, 1, 1);
+  ctx.fillStyle = "#4b41b8";
+  ctx.fillRect(10, 12, 1, 1);
+  ctx.fillRect(13, 12, 1, 1);
+  ctx.fillStyle = "#9f6c4e";
+  ctx.fillRect(11, 13, 2, 1);
+  ctx.fillStyle = "#5c3926";
+  ctx.fillRect(10, 14, 4, 1);
+  ctx.fillStyle = skinDark;
+  ctx.fillRect(10, 15, 4, 1);
+
+  skinCtrl.fallbackUrl = cv.toDataURL("image/png");
+  return skinCtrl.fallbackUrl;
+}
+
+function extractFaceDataUrl(img, sx, sy, flipY, tint) {
+  const cv = document.createElement("canvas");
+  cv.width = 8;
+  cv.height = 8;
+  const ctx = cv.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  if (flipY) {
+    ctx.translate(0, 8);
+    ctx.scale(1, -1);
+  }
+  ctx.drawImage(img, sx, sy, 8, 8, 0, 0, 8, 8);
+  if (tint) {
+    ctx.globalCompositeOperation = "source-atop";
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, 8, 8);
+  }
+  return cv.toDataURL("image/png");
+}
+
+function hasVisibleOverlay(img) {
+  const cv = document.createElement("canvas");
+  cv.width = 32;
+  cv.height = 16;
+  const ctx = cv.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, 32, 0, 32, 16, 0, 0, 32, 16);
+  const data = ctx.getImageData(0, 0, 32, 16).data;
+  let visibleCount = 0;
+  let allOpaque = true;
+  let sameAsFirst = true;
+  const r0 = data[0];
+  const g0 = data[1];
+  const b0 = data[2];
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a > 0) visibleCount++;
+    if (a < 255) allOpaque = false;
+    if (data[i] !== r0 || data[i + 1] !== g0 || data[i + 2] !== b0) sameAsFirst = false;
+  }
+  if (visibleCount === 0) return false;
+  if (img.height === 32 && allOpaque && sameAsFirst) return false;
+  return true;
+}
+
+function applySkinTexture(dataUrl) {
+  const img = new Image();
+  img.onload = () => {
+    const innerCoords = {
+      top: [8, 0, false, "rgba(255,255,255,0.06)"],
+      bottom: [16, 0, true, "rgba(0,0,0,0.22)"],
+      right: [0, 8, false, "rgba(0,0,0,0.09)"],
+      front: [8, 8, false, null],
+      left: [16, 8, false, "rgba(0,0,0,0.09)"],
+      back: [24, 8, false, "rgba(0,0,0,0.16)"],
+    };
+    const outerCoords = {
+      top: [40, 0, false, null],
+      bottom: [48, 0, true, null],
+      right: [32, 8, false, null],
+      front: [40, 8, false, null],
+      left: [48, 8, false, null],
+      back: [56, 8, false, null],
+    };
+
+    document.querySelectorAll('#skin-cube .face-img[data-layer="inner"]').forEach((el) => {
+      const cfg = innerCoords[el.dataset.face];
+      if (cfg) el.src = extractFaceDataUrl(img, cfg[0], cfg[1], cfg[2], cfg[3]);
+    });
+
+    const showOuter = hasVisibleOverlay(img);
+    const outerWrap = $("skin-layer-outer");
+    outerWrap.classList.toggle("hidden", !showOuter);
+    if (showOuter) {
+      document.querySelectorAll('#skin-cube .face-img[data-layer="outer"]').forEach((el) => {
+        const cfg = outerCoords[el.dataset.face];
+        if (cfg) el.src = extractFaceDataUrl(img, cfg[0], cfg[1], cfg[2], cfg[3]);
+      });
+    }
+  };
+  img.onerror = () => {
+    if (dataUrl !== getFallbackSteveUrl()) {
+      applySkinTexture(getFallbackSteveUrl());
+    }
+  };
+  img.src = dataUrl;
+}
+
+function updateSkinCubeTransform() {
+  const cube = $("skin-cube");
+  if (!cube) return;
+  cube.style.transform = `rotateX(${skinCtrl.pitch.toFixed(2)}deg) rotateY(${skinCtrl.yaw.toFixed(2)}deg)`;
+}
+
+function stepSkinLoop(ts) {
+  skinCtrl.rafId = requestAnimationFrame(stepSkinLoop);
+  if (!skinCtrl.lastFrameTs) skinCtrl.lastFrameTs = ts;
+  const dt = Math.min((ts - skinCtrl.lastFrameTs) / 1000, 0.05);
+  skinCtrl.lastFrameTs = ts;
+
+  if (state.activeView !== "home" || document.visibilityState !== "visible") return;
+  if ($("skin-showcase").classList.contains("hidden")) return;
+
+  if (!skinCtrl.dragging) {
+    const sinceRelease = ts - skinCtrl.lastReleaseTs;
+    const autoSpeed = 22; // grados por segundo
+    if (sinceRelease < 1400) {
+      skinCtrl.yaw += skinCtrl.velYaw * dt;
+      skinCtrl.pitch += skinCtrl.velPitch * dt;
+      const damp = Math.pow(0.08, dt);
+      skinCtrl.velYaw *= damp;
+      skinCtrl.velPitch *= damp;
+    } else {
+      skinCtrl.velYaw += (autoSpeed - skinCtrl.velYaw) * Math.min(1, dt * 2.2);
+      skinCtrl.yaw += skinCtrl.velYaw * dt;
+      skinCtrl.pitch += (-12 - skinCtrl.pitch) * Math.min(1, dt * 1.4);
+    }
+    skinCtrl.pitch = Math.max(-65, Math.min(65, skinCtrl.pitch));
+    updateSkinCubeTransform();
+  }
+}
+
+function bindSkinStageEvents() {
+  const stage = $("skin-stage");
+  if (!stage) return;
+
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    skinCtrl.dragging = true;
+    skinCtrl.lastX = e.clientX;
+    skinCtrl.lastY = e.clientY;
+    skinCtrl.lastMoveTs = performance.now();
+    skinCtrl.velYaw = 0;
+    skinCtrl.velPitch = 0;
+    try {
+      stage.setPointerCapture(e.pointerId);
+    } catch (_err) {}
+  });
+
+  stage.addEventListener("pointermove", (e) => {
+    if (!skinCtrl.dragging) return;
+    const now = performance.now();
+    const dt = Math.max((now - skinCtrl.lastMoveTs) / 1000, 0.008);
+    const dx = e.clientX - skinCtrl.lastX;
+    const dy = e.clientY - skinCtrl.lastY;
+    skinCtrl.lastX = e.clientX;
+    skinCtrl.lastY = e.clientY;
+    skinCtrl.lastMoveTs = now;
+
+    const dYaw = dx * 0.65;
+    const dPitch = -dy * 0.55;
+    skinCtrl.yaw += dYaw;
+    skinCtrl.pitch = Math.max(-65, Math.min(65, skinCtrl.pitch + dPitch));
+    skinCtrl.velYaw = Math.max(-240, Math.min(240, dYaw / dt));
+    skinCtrl.velPitch = Math.max(-180, Math.min(180, dPitch / dt));
+    updateSkinCubeTransform();
+  });
+
+  const endDrag = () => {
+    if (!skinCtrl.dragging) return;
+    skinCtrl.dragging = false;
+    skinCtrl.lastReleaseTs = performance.now();
+  };
+  stage.addEventListener("pointerup", endDrag);
+  stage.addEventListener("pointercancel", endDrag);
+
+  stage.addEventListener("dblclick", () => {
+    skinCtrl.yaw = -24;
+    skinCtrl.pitch = -12;
+    skinCtrl.velYaw = 0;
+    skinCtrl.velPitch = 0;
+    skinCtrl.lastReleaseTs = 0;
+    updateSkinCubeTransform();
+  });
+
+  if (!skinCtrl.rafId) {
+    skinCtrl.rafId = requestAnimationFrame(stepSkinLoop);
+  }
+}
+
+async function syncSkinShowcase() {
+  const box = $("skin-showcase");
+  const active = state.boot && state.boot.active_account;
+  if (!active) {
+    box.classList.add("hidden");
+    skinCtrl.uuid = null;
+    return;
+  }
+
+  box.classList.toggle("hidden", state.activeView !== "home");
+
+  if (skinCtrl.uuid === active.uuid) return;
+  const targetUuid = active.uuid;
+  skinCtrl.uuid = targetUuid;
+
+  if (skinCtrl.cache[targetUuid]) {
+    applySkinTexture(skinCtrl.cache[targetUuid]);
+    return;
+  }
+
+  applySkinTexture(getFallbackSteveUrl());
+  if (!state.api || !state.api.get_skin_data) return;
+
+  try {
+    const res = await state.api.get_skin_data(targetUuid);
+    if (res && res.ok && res.data_url) {
+      skinCtrl.cache[targetUuid] = res.data_url;
+      if (skinCtrl.uuid === targetUuid) {
+        applySkinTexture(res.data_url);
+      }
+    }
+  } catch (_err) {}
+}
+
+function previewAccountColor(uuid, hex) {
+  if (!state.boot) return;
+  (state.boot.accounts || []).forEach((a) => {
+    if (a.uuid === uuid) a.color = hex;
+  });
+  if (state.boot.active_account && state.boot.active_account.uuid === uuid) {
+    state.boot.active_account.color = hex;
+  }
+  const textCol = pickContrastText(hexToRgb(hex));
+  document.querySelectorAll(`[data-acct-avatar="${CSS.escape(uuid)}"]`).forEach((el) => {
+    el.style.background = hex;
+    el.style.color = textCol;
+  });
+  if (state.boot.active_account && state.boot.active_account.uuid === uuid) {
+    $("acct-avatar").style.background = hex;
+    $("acct-avatar-letter").style.color = textCol;
+  }
+  document.querySelectorAll(`[data-acct-swatch-for="${CSS.escape(uuid)}"]`).forEach((sw) => {
+    sw.classList.toggle("active", sw.dataset.hex.toLowerCase() === hex.toLowerCase());
+  });
+}
+
+function saveAccountColorDebounced(uuid, hex, immediate = false) {
+  previewAccountColor(uuid, hex);
+  if (state.acctColorTimers[uuid]) {
+    clearTimeout(state.acctColorTimers[uuid]);
+  }
+  const commit = async () => {
+    const res = await state.api.set_account_color(uuid, hex);
+    if (res && res.ok) state.boot = res.state;
+  };
+  if (immediate) commit();
+  else state.acctColorTimers[uuid] = setTimeout(commit, 160);
+}
+
+/* ---------------------------------------------------------
+   Menus, vistas y logica existente
+--------------------------------------------------------- */
 function closeAllMenus(except = null) {
   if (except !== $("acct-menu")) {
     $("acct-menu").classList.add("hidden");
@@ -165,6 +497,7 @@ function setView(view) {
   if (view === "settings" && $("java-details").open) {
     loadJavas();
   }
+  syncSkinShowcase();
 }
 
 function renderTopbar() {
@@ -180,12 +513,18 @@ function renderTopbar() {
   const active = b.active_account;
   const accounts = b.accounts || [];
   if (active) {
+    const col = active.color || "#7c5cff";
+    const letter = active.username.charAt(0).toUpperCase();
     $("acct-name").textContent = active.username;
-    $("acct-avatar-letter").textContent = active.username.charAt(0).toUpperCase();
+    $("acct-avatar").style.background = col;
+    $("acct-avatar-letter").textContent = letter;
+    $("acct-avatar-letter").style.color = pickContrastText(hexToRgb(col));
     $("acct-dot").classList.remove("offline");
   } else {
     $("acct-name").textContent = "Iniciar sesi\u00f3n";
+    $("acct-avatar").style.background = "";
     $("acct-avatar-letter").textContent = "?";
+    $("acct-avatar-letter").style.color = "#fff";
     $("acct-dot").classList.add("offline");
   }
 
@@ -200,10 +539,19 @@ function renderTopbar() {
   } else {
     accounts.forEach((acc) => {
       const isAct = active && active.uuid === acc.uuid;
+      const col = acc.color || "#7c5cff";
+      const txtCol = pickContrastText(hexToRgb(col));
+      const letter = acc.username.charAt(0).toUpperCase();
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "acct-menu-item" + (isAct ? " active" : "");
-      btn.innerHTML = `<span class="tiny-dot"></span><span>${escapeHtml(acc.username)}</span>`;
+      btn.innerHTML = `
+        <span class="acct-mini-avatar" data-acct-avatar="${escapeHtml(acc.uuid)}" style="background:${escapeHtml(col)};color:${txtCol}">
+          ${escapeHtml(letter)}
+          ${isAct ? '<span class="acct-dot acct-dot-sm"></span>' : ""}
+        </span>
+        <span class="acct-menu-name">${escapeHtml(acc.username)}</span>
+      `;
       btn.addEventListener("click", async () => {
         $("acct-menu").classList.add("hidden");
         const res = await state.api.select_account(acc.uuid);
@@ -234,6 +582,7 @@ function renderHome() {
       $("hero-title").textContent = "Sin perfiles";
       $("hero-sub").textContent = "Re-escanea desde Configuraci\u00f3n";
       pickerWrap.innerHTML = "";
+      syncSkinShowcase();
       return;
     }
 
@@ -315,6 +664,7 @@ function renderHome() {
   }
 
   renderLaunchState(b.launch);
+  syncSkinShowcase();
 }
 
 function renderLaunchState(launch) {
@@ -548,25 +898,50 @@ function renderSettings() {
   const accounts = b.accounts || [];
   const active = b.active_account;
   if (!accounts.length) {
-    accWrap.innerHTML = `<div class="empty-note" style="padding:14px">No hay cuentas Microsoft conectadas todav&iacute;a.</div>`;
+    accWrap.innerHTML = `<div class="empty-note" style="padding:14px">No hay cuentas Microsoft conectadas todav\u00eda.</div>`;
   } else {
     accounts.forEach((acc) => {
       const isAct = active && active.uuid === acc.uuid;
+      const col = acc.color || "#7c5cff";
+      const txtCol = pickContrastText(hexToRgb(col));
       const row = document.createElement("div");
       row.className = "acct-row";
       row.innerHTML = `
         <div class="acct-row-left">
-          <span class="acct-avatar" style="width:30px;height:30px;font-size:12px">
+          <span class="acct-avatar" data-acct-avatar="${escapeHtml(acc.uuid)}" style="width:34px;height:34px;font-size:13px;background:${escapeHtml(col)};color:${txtCol}">
             ${escapeHtml(acc.username.charAt(0).toUpperCase())}
             ${isAct ? '<span class="acct-dot"></span>' : ""}
           </span>
           <div>
             <div class="acct-row-name">${escapeHtml(acc.username)}</div>
             <div class="acct-row-uuid">${escapeHtml(acc.uuid)}</div>
+            <div class="acct-color-bar"></div>
           </div>
         </div>
         <div class="hdr-actions"></div>
       `;
+
+      const bar = row.querySelector(".acct-color-bar");
+      ACCOUNT_PRESETS.forEach((hex) => {
+        const sw = document.createElement("button");
+        sw.type = "button";
+        sw.className = "acct-swatch" + (hex.toLowerCase() === col.toLowerCase() ? " active" : "");
+        sw.style.background = hex;
+        sw.dataset.hex = hex;
+        sw.dataset.acctSwatchFor = acc.uuid;
+        sw.title = `Color ${hex}`;
+        sw.addEventListener("click", () => saveAccountColorDebounced(acc.uuid, hex, true));
+        bar.appendChild(sw);
+      });
+
+      const freeInput = document.createElement("input");
+      freeInput.type = "color";
+      freeInput.className = "acct-color-free";
+      freeInput.value = col;
+      freeInput.title = "Color personalizado";
+      freeInput.addEventListener("input", (e) => saveAccountColorDebounced(acc.uuid, e.target.value, false));
+      bar.appendChild(freeInput);
+
       const btns = row.querySelector(".hdr-actions");
       if (isAct) {
         const pill = document.createElement("span");
@@ -928,6 +1303,8 @@ function bindEvents() {
     $("java-details").open = true;
     loadJavas();
   });
+
+  bindSkinStageEvents();
 }
 
 async function initApp() {

@@ -12,6 +12,7 @@ import os
 import subprocess
 import threading
 import time
+import base64
 import urllib.request
 import webbrowser
 from datetime import datetime
@@ -28,6 +29,17 @@ from app.services.minecraft_import_service import ExternalProfile, scan_minecraf
 APP_VERSION = "0.1.0"
 MOJANG_MANIFEST_URL = "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json"
 MAX_LOG_LINES = 2000
+SKIN_CACHE_TTL_SEC = 21600
+DEFAULT_ACCOUNT_COLORS = [
+    "#7c5cff",
+    "#06b6d4",
+    "#22c55e",
+    "#f59e0b",
+    "#ec4899",
+    "#3b82f6",
+    "#ef4444",
+    "#14b8a6",
+]
 
 
 def _detect_system_ram_gb() -> int:
@@ -170,6 +182,7 @@ class WebBridge:
     def _build_state_dict(self) -> Dict[str, Any]:
         accs = self._auth.list_accounts()
         active = self._auth.get_active_account()
+        colors_map = self._resolve_account_colors(accs)
         koda_profiles = []
         sel_koda = None
         if not self._pm.load_error:
@@ -200,8 +213,19 @@ class WebBridge:
             "version": APP_VERSION,
             "max_ram_gb": self._max_ram_gb,
             "settings": settings_out,
-            "accounts": [{"username": a.username, "uuid": a.uuid} for a in accs],
-            "active_account": {"username": active.username, "uuid": active.uuid} if active else None,
+            "accounts": [
+                {"username": a.username, "uuid": a.uuid, "color": colors_map.get(a.uuid, DEFAULT_ACCOUNT_COLORS[0])}
+                for a in accs
+            ],
+            "active_account": (
+                {
+                    "username": active.username,
+                    "uuid": active.uuid,
+                    "color": colors_map.get(active.uuid, DEFAULT_ACCOUNT_COLORS[0]),
+                }
+                if active
+                else None
+            ),
             "mc": {
                 "exists": bool(self._mc_scan and self._mc_scan.exists),
                 "profiles": [_serialize_mc_profile(p) for p in (self._mc_scan.profiles if self._mc_scan else [])],
@@ -303,6 +327,109 @@ class WebBridge:
     def remove_account(self, uuid_str: str) -> Dict[str, Any]:
         self._auth.remove_account(uuid_str)
         return {"ok": True, "state": self._build_state_dict()}
+
+    def _is_valid_hex(self, val: Any) -> bool:
+        if not isinstance(val, str) or len(val) != 7 or not val.startswith("#"):
+            return False
+        try:
+            int(val[1:], 16)
+            return True
+        except ValueError:
+            return False
+
+    def _resolve_account_colors(self, accounts: List[Any]) -> Dict[str, str]:
+        raw = self._settings.get("account_colors")
+        saved: Dict[str, str] = {}
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(k, str) and self._is_valid_hex(v):
+                    saved[k] = v.lower()
+        used = set(saved.values())
+        changed = False
+        for acc in accounts:
+            uid = str(acc.uuid)
+            if uid not in saved:
+                pick = next(
+                    (c for c in DEFAULT_ACCOUNT_COLORS if c.lower() not in used),
+                    DEFAULT_ACCOUNT_COLORS[len(saved) % len(DEFAULT_ACCOUNT_COLORS)],
+                )
+                saved[uid] = pick.lower()
+                used.add(pick.lower())
+                changed = True
+        if changed:
+            self._settings.set("account_colors", saved)
+        return saved
+
+    def set_account_color(self, uuid_str: str, color_hex: str) -> Dict[str, Any]:
+        val = str(color_hex or "").strip().lower()
+        if not self._is_valid_hex(val):
+            return {"ok": False, "error": "Color inv\u00e1lido."}
+        raw = self._settings.get("account_colors")
+        cmap: Dict[str, str] = dict(raw) if isinstance(raw, dict) else {}
+        cmap[str(uuid_str)] = val
+        self._settings.set("account_colors", cmap)
+        return {"ok": True, "state": self._build_state_dict()}
+
+    def get_skin_data(self, uuid_str: str, force_refresh: bool = False) -> Dict[str, Any]:
+        clean = "".join(ch for ch in str(uuid_str or "").lower() if ch in "0123456789abcdef")
+        if len(clean) != 32:
+            return {"ok": False, "data_url": None, "source": "invalid_uuid"}
+
+        cache_dir = self._runtime_root / "cache" / "skins"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        png_path = cache_dir / f"{clean}.png"
+        meta_path = cache_dir / f"{clean}.meta.json"
+
+        now = time.time()
+        if not force_refresh and png_path.is_file() and meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                fetched_at = float(meta.get("fetched_at", 0))
+                if (now - fetched_at) < SKIN_CACHE_TTL_SEC:
+                    raw = png_path.read_bytes()
+                    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                        b64 = base64.b64encode(raw).decode("ascii")
+                        return {"ok": True, "data_url": f"data:image/png;base64,{b64}", "source": "cache"}
+            except Exception:
+                pass
+
+        try:
+            prof_url = f"https://sessionserver.mojang.com/session/minecraft/profile/{clean}"
+            req = urllib.request.Request(prof_url, headers={"User-Agent": f"KodaLauncher/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    prof_data = json.loads(resp.read().decode("utf-8"))
+                    props = prof_data.get("properties") or []
+                    tex_prop = next((p for p in props if p.get("name") == "textures" and p.get("value")), None)
+                    if tex_prop:
+                        tex_json = json.loads(base64.b64decode(tex_prop["value"]).decode("utf-8"))
+                        skin_url = ((tex_json.get("textures") or {}).get("SKIN") or {}).get("url")
+                        if isinstance(skin_url, str) and skin_url:
+                            if skin_url.startswith("http://textures.minecraft.net/"):
+                                skin_url = "https://" + skin_url[len("http://"):]
+                            sreq = urllib.request.Request(skin_url, headers={"User-Agent": f"KodaLauncher/{APP_VERSION}"})
+                            with urllib.request.urlopen(sreq, timeout=10) as sresp:
+                                raw_png = sresp.read()
+                            if raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
+                                png_path.write_bytes(raw_png)
+                                meta_path.write_text(
+                                    json.dumps({"fetched_at": now, "url": skin_url}),
+                                    encoding="utf-8",
+                                )
+                                b64 = base64.b64encode(raw_png).decode("ascii")
+                                return {"ok": True, "data_url": f"data:image/png;base64,{b64}", "source": "mojang"}
+        except Exception:
+            pass
+
+        if png_path.is_file():
+            try:
+                raw = png_path.read_bytes()
+                if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    return {"ok": True, "data_url": f"data:image/png;base64,{b64}", "source": "stale_cache"}
+            except Exception:
+                pass
+        return {"ok": False, "data_url": None, "source": "fallback"}
 
     def start_ms_login(self) -> Dict[str, Any]:
         self._login_cancel = False

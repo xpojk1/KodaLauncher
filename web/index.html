@@ -79,6 +79,31 @@
             <div class="menu-sep"></div>
             <button id="acct-manage-btn" class="menu-link" type="button">Administrar cuentas...</button>
           </div>
+
+          <!-- Cabeza 3D interactiva debajo del selector de cuenta -->
+          <div id="skin-showcase" class="skin-showcase hidden">
+            <div id="skin-stage" class="skin-stage" title="Arrastra para girar (doble clic para centrar)">
+              <div id="skin-cube" class="skin-cube">
+                <div class="cube-layer cube-inner">
+                  <div class="face face-front"><img class="face-img" data-layer="inner" data-face="front" draggable="false" alt="" /></div>
+                  <div class="face face-back"><img class="face-img" data-layer="inner" data-face="back" draggable="false" alt="" /></div>
+                  <div class="face face-right"><img class="face-img" data-layer="inner" data-face="right" draggable="false" alt="" /></div>
+                  <div class="face face-left"><img class="face-img" data-layer="inner" data-face="left" draggable="false" alt="" /></div>
+                  <div class="face face-top"><img class="face-img" data-layer="inner" data-face="top" draggable="false" alt="" /></div>
+                  <div class="face face-bottom"><img class="face-img" data-layer="inner" data-face="bottom" draggable="false" alt="" /></div>
+                </div>
+                <div id="skin-layer-outer" class="cube-layer cube-outer">
+                  <div class="face face-front"><img class="face-img" data-layer="outer" data-face="front" draggable="false" alt="" /></div>
+                  <div class="face face-back"><img class="face-img" data-layer="outer" data-face="back" draggable="false" alt="" /></div>
+                  <div class="face face-right"><img class="face-img" data-layer="outer" data-face="right" draggable="false" alt="" /></div>
+                  <div class="face face-left"><img class="face-img" data-layer="outer" data-face="left" draggable="false" alt="" /></div>
+                  <div class="face face-top"><img class="face-img" data-layer="outer" data-face="top" draggable="false" alt="" /></div>
+                  <div class="face face-bottom"><img class="face-img" data-layer="outer" data-face="bottom" draggable="false" alt="" /></div>
+                </div>
+              </div>
+              <div class="skin-floor-shadow" aria-hidden="true"></div>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -141,6 +166,7 @@
               <span id="hero-status" class="hero-status hidden"></span>
             </div>
           </div>
+
         </section>
 
         <!-- INSTALACIONES -->

@@ -542,6 +542,7 @@ function setView(view, opts = {}) {
   if (vMp) vMp.classList.toggle("active", view === "modpacks");
   if (vSet) vSet.classList.toggle("active", view === "settings");
 
+  if (view !== "instance" && typeof renderSidebarInstanceCascade === "function") renderSidebarInstanceCascade(false);
   if (view === "home") {
     renderUnifiedHome();
   } else if (view === "instance") {
@@ -632,6 +633,7 @@ const instanceState = {
   source: null,
   profileId: null,
   tab: "content",
+  category: "mods",
   loading: false,
   error: "",
   locked: false,
@@ -1220,6 +1222,7 @@ function openInstanceView(source, profileId) {
   instanceState.source = source;
   instanceState.profileId = profileId;
   instanceState.tab = "content";
+  instanceState.category = "mods";
   instanceState.summary = null;
   instanceState.error = "";
   instanceState.locked = false;
@@ -1261,11 +1264,69 @@ function findInstanceProfile(source, profileId) {
   return (b.koda_profiles || []).find((p) => p.id === profileId) || null;
 }
 
+function _ivCategoryMeta(cat) {
+  switch (cat) {
+    case "resourcepacks":
+      return { label: "Resource Packs", title: "RESOURCE PACKS", folder: "resourcepacks", modrinth: "resourcepack" };
+    case "shaders":
+      return { label: "Shaders", title: "SHADERS", folder: "shaderpacks", modrinth: "shader" };
+    case "datapacks":
+      return { label: "Datapacks", title: "DATAPACKS", folder: "saves", modrinth: "datapack" };
+    default:
+      return { label: "Mods", title: "MODS", folder: "mods", modrinth: "mod" };
+  }
+}
+
+function renderSidebarInstanceCascade(show, title, sum) {
+  const el = $("sidebar-instance-nav");
+  if (!el) return;
+  if (!show) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  const dpTotal = sum && Array.isArray(sum.worlds)
+    ? sum.worlds.reduce((acc, w) => acc + (w.datapacks || 0), 0)
+    : 0;
+  const items = [
+    { id: "mods", label: "Mods", count: sum && sum.mods ? sum.mods.count : "–" },
+    { id: "resourcepacks", label: "Resource Packs", count: sum && sum.resourcepacks ? sum.resourcepacks.count : "–" },
+    { id: "shaders", label: "Shaders", count: sum && sum.shaderpacks ? sum.shaderpacks.count : "–" },
+    { id: "datapacks", label: "Datapacks", count: sum ? dpTotal : "–" },
+  ];
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="sc-header" title="${escapeHtml(title || "")}">${escapeHtml(title || "Instancia")}</div>
+    ${items
+      .map(
+        (it) => `
+      <button type="button" class="sc-btn${instanceState.category === it.id ? " active" : ""}" data-cat="${it.id}">
+        <span>${it.label}</span>
+        <span class="sc-count">${it.count}</span>
+      </button>`
+      )
+      .join("")}
+  `;
+  el.querySelectorAll(".sc-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.cat || "mods";
+      if (instanceState.category === next) return;
+      instanceState.category = next;
+      if (typeof recordNavSnapshot === "function") recordNavSnapshot();
+      renderInstanceView();
+    });
+  });
+}
+
 function renderInstanceView() {
   const root = $("instance-view-root");
-  if (!root || !state.boot) return;
+  if (!root || !state.boot) {
+    renderSidebarInstanceCascade(false);
+    return;
+  }
   const curSrc = getEffectiveSource();
   if (!instanceState.profileId || instanceState.source !== curSrc) {
+    renderSidebarInstanceCascade(false);
     setView("home");
     return;
   }
@@ -1321,89 +1382,109 @@ function renderInstanceView() {
       </div>
     `;
   } else if (instanceState.tab === "explore") {
+    const meta = _ivCategoryMeta(instanceState.category);
     tabBodyHtml = `
-      <div class="glass-card settings-card">
-        <h2 class="card-title">Explorar Modrinth para ${escapeHtml(title)}</h2>
-        <p class="card-desc">Los filtros quedar&aacute;n fijados autom&aacute;ticamente a esta instancia en la Fase 2 (con descarga de dependencias sin duplicados y selector de mundo para datapacks).</p>
-        <div class="mods-meta-pills" style="margin-bottom:12px">
-          <span class="mono-pill">MC ${escapeHtml(versionStr)}</span>
-          <span class="mono-pill">${escapeHtml(loaderLabel)}</span>
-          <span class="mono-pill">${sum && sum.has_iris ? "Iris/Oculus detectado" : "Sin Iris detectado"}</span>
+      <div class="glass-card iv-table-card">
+        <div class="iv-table-head-row">
+          <div>
+            <h2 class="iv-table-title">${meta.title}</h2>
+            <p class="card-desc" style="margin:4px 0 0">Explorar Modrinth &middot; MC ${escapeHtml(versionStr)} &middot; ${escapeHtml(loaderLabel)}</p>
+          </div>
+          <span class="mono-pill">project_type: ${meta.modrinth}</span>
         </div>
-        <div class="iv-summary-grid">
-          <div class="iv-stat-card">
-            <div class="iv-stat-label">Mods (.jar)</div>
-            <div class="iv-stat-sub">${isModded ? "Compatible con tu loader + dependencias autom\u00e1ticas" : "Perfil Vanilla: requiere Fabric para cargar mods .jar"}</div>
+        <div class="iv-table-wrap">
+          <div class="iv-tbl-header">
+            <span>Nombre</span>
+            <span>Versi&oacute;n</span>
+            <span style="text-align:right">Categor&iacute;a</span>
           </div>
-          <div class="iv-stat-card">
-            <div class="iv-stat-label">Resource Packs</div>
-            <div class="iv-stat-sub">Compatible directo en resourcepacks/</div>
-          </div>
-          <div class="iv-stat-card">
-            <div class="iv-stat-label">Shaders</div>
-            <div class="iv-stat-sub">${sum && sum.has_iris ? "Listo para usar con Iris" : "Requiere Iris (o similar) instalado"}</div>
-          </div>
-          <div class="iv-stat-card">
-            <div class="iv-stat-label">Datapacks</div>
-            <div class="iv-stat-sub">Se instalar&aacute;n dentro de saves/&lt;mundo&gt;/datapacks/</div>
+          <div class="iv-tbl-empty">
+            Listo para conectar la b&uacute;squeda e instalaci&oacute;n de <strong>${meta.label}</strong> desde Modrinth para esta instancia${instanceState.category === "datapacks" ? " (con selector de mundo)" : ""}.
           </div>
         </div>
       </div>
     `;
   } else {
+    const meta = _ivCategoryMeta(instanceState.category);
     if (instanceState.loading) {
       tabBodyHtml = `<div class="glass-card empty-note">Leyendo contenido de la instancia...</div>`;
     } else if (instanceState.error) {
       tabBodyHtml = `<div class="glass-card empty-note">${escapeHtml(instanceState.error)}</div>`;
     } else if (sum) {
-      const modRows = (sum.mods.items || [])
-        .map(
-          (it) => `
-          <div class="iv-file-row${it.enabled ? "" : " is-disabled"}">
-            <span>${escapeHtml(it.name)}</span>
-            <span class="${it.enabled ? "iv-badge-ok" : "iv-badge-dim"}">${it.enabled ? "Activo" : "Desactivado"}</span>
+      let rows = [];
+      let col2 = "Versi&oacute;n / Estado";
+      let col3 = "Categor&iacute;a";
+      if (instanceState.category === "mods") {
+        rows = (sum.mods.items || []).map((it) => ({
+          name: it.name,
+          ver: it.enabled ? "Activo" : "Desactivado",
+          cat: "Mod",
+          disabled: !it.enabled,
+        }));
+      } else if (instanceState.category === "resourcepacks") {
+        rows = (sum.resourcepacks.items || []).map((it) => ({
+          name: it.name,
+          ver: it.enabled ? "Activo" : "Desactivado",
+          cat: "Resource Pack",
+          disabled: !it.enabled,
+        }));
+      } else if (instanceState.category === "shaders") {
+        rows = (sum.shaderpacks.items || []).map((it) => ({
+          name: it.name,
+          ver: sum.has_iris ? "Iris listo" : "Sin Iris",
+          cat: "Shader",
+          disabled: !it.enabled,
+        }));
+      } else if (instanceState.category === "datapacks") {
+        col2 = "Mundo";
+        (sum.worlds || []).forEach((w) => {
+          if ((w.datapacks || 0) > 0) {
+            rows.push({
+              name: `${w.datapacks} datapack(s)`,
+              ver: w.name || w.folder || "Mundo",
+              cat: "Datapack",
+              disabled: false,
+            });
+          }
+        });
+      }
+
+      const bodyRows = rows.length
+        ? rows
+            .map(
+              (r) => `
+          <div class="iv-tbl-row${r.disabled ? " is-disabled" : ""}">
+            <span class="iv-tbl-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+            <span class="iv-tbl-ver">${escapeHtml(r.ver)}</span>
+            <span class="iv-tbl-cat"><span class="mono-pill">${escapeHtml(r.cat)}</span></span>
           </div>`
-        )
-        .join("");
-      const dpTotal = (sum.worlds || []).reduce((acc, w) => acc + (w.datapacks || 0), 0);
+            )
+            .join("")
+        : `<div class="iv-tbl-empty">Esta instancia a&uacute;n no tiene archivos en <strong>${meta.folder}/</strong>.</div>`;
 
       tabBodyHtml = `
-        <div class="iv-summary-grid">
-          <div class="iv-stat-card">
-            <div class="iv-stat-top"><span class="iv-stat-label">Mods</span><span class="iv-stat-num">${sum.mods.count}</span></div>
-            <div class="iv-stat-sub">${sum.mods.disabled ? `${sum.mods.disabled} desactivados \u00b7 ` : ""}${sum.has_iris ? "Iris detectado" : "Sin Iris"}</div>
-            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="mods">Abrir mods</button>
+        <div class="glass-card iv-table-card">
+          <div class="iv-table-head-row">
+            <h2 class="iv-table-title">${meta.title}</h2>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button id="iv-rescan-content" type="button" class="btn-ghost-xs">Refrescar</button>
+              <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="${meta.folder}">Abrir carpeta</button>
+            </div>
           </div>
-          <div class="iv-stat-card">
-            <div class="iv-stat-top"><span class="iv-stat-label">Resource Packs</span><span class="iv-stat-num">${sum.resourcepacks.count}</span></div>
-            <div class="iv-stat-sub">${sum.resourcepacks.disabled ? `${sum.resourcepacks.disabled} desactivados` : "Carpeta resourcepacks/"}</div>
-            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="resourcepacks">Abrir carpeta</button>
-          </div>
-          <div class="iv-stat-card">
-            <div class="iv-stat-top"><span class="iv-stat-label">Shaders</span><span class="iv-stat-num">${sum.shaderpacks.count}</span></div>
-            <div class="iv-stat-sub">${sum.has_iris ? "Iris listo" : "Requiere mod de shaders"}</div>
-            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="shaderpacks">Abrir carpeta</button>
-          </div>
-          <div class="iv-stat-card">
-            <div class="iv-stat-top"><span class="iv-stat-label">Mundos</span><span class="iv-stat-num">${(sum.worlds || []).length}</span></div>
-            <div class="iv-stat-sub">${dpTotal} datapack(s) detectados</div>
-            <button type="button" class="btn-ghost-xs iv-open-sub" data-sub="saves">Abrir saves</button>
+          <div class="iv-table-wrap">
+            <div class="iv-tbl-header">
+              <span>Nombre</span>
+              <span>${col2}</span>
+              <span style="text-align:right">${col3}</span>
+            </div>
+            ${bodyRows}
           </div>
         </div>
-        ${
-          modRows
-            ? `<div class="glass-card settings-card" style="margin-top:14px">
-                <div class="card-hdr-inline" style="margin-bottom:4px">
-                  <h3 class="card-title" style="font-size:14px">Archivos en mods/</h3>
-                  <button id="iv-rescan-content" type="button" class="btn-ghost-xs">Refrescar</button>
-                </div>
-                <div class="iv-file-list">${modRows}</div>
-              </div>`
-            : `<div class="glass-card empty-note" style="margin-top:14px">Esta instancia a&uacute;n no tiene archivos en mods/. ${!isModded ? "Es un perfil Vanilla (puedes usar Resource Packs y Datapacks)." : "En la Fase 2 podr\u00e1s bajar mods y dependencias directo desde Explorar."}</div>`
-        }
       `;
     }
   }
+
+  renderSidebarInstanceCascade(true, title, sum);
 
   root.innerHTML = `
     <div class="iv-back-row">
@@ -1435,7 +1516,7 @@ function renderInstanceView() {
     <div>${tabBodyHtml}</div>
   `;
 
-  $("iv-back-btn").addEventListener("click", () => setView("home"));
+  $("iv-back-btn").addEventListener("click", () => { renderSidebarInstanceCascade(false); setView("home"); });
   $("iv-play-btn").addEventListener("click", () => launchProfileDirect(instanceState.source, instanceState.profileId));
   $("iv-edit-btn").addEventListener("click", () => openProfileModal(isMc ? "ram_mc" : "edit_koda", prof));
   $("iv-folder-btn").addEventListener("click", () =>
@@ -2809,6 +2890,7 @@ function applyNavSnapshot(entry) {
     instanceState.source = entry.instanceSource;
     instanceState.profileId = entry.instanceProfileId;
     instanceState.tab = entry.instanceTab || "content";
+    instanceState.category = entry.instanceCategory || "mods";
     setView("instance", { fromHistory: true });
     if (!sameProfile || !instanceState.summary) {
       loadInstanceContentSummary();
@@ -4021,7 +4103,10 @@ async function _kwSelectWorld(folderName, silent = false) {
   }
 }
 
-async function _kwLoadOverview() {
+async function _kwLoadOverview(forcedSource = "") {
+  if (forcedSource === "minecraft" || forcedSource === "koda") {
+    _kwState.source = forcedSource;
+  }
   if (!state.api || typeof state.api.list_content_overview !== "function") return;
   const dirEl = document.getElementById("kw-dir-label");
   if (dirEl) dirEl.textContent = "Cargando...";
@@ -4137,6 +4222,8 @@ function _kwShowWorldsView() {
   if (navW) navW.classList.add("active");
   if (viewW) viewW.classList.add("active");
   state.activeView = "worlds";
+  if (typeof getEffectiveSource === "function") _kwState.source = getEffectiveSource();
+  if (typeof renderSidebarInstanceCascade === "function") renderSidebarInstanceCascade(false);
   _kwClearBackupNotice();
   if (!_kwState.inited) {
     _kwState.inited = true;
@@ -4173,9 +4260,16 @@ function _kodaInitWorldsAndOldVersions() {
   const mcBtn = document.getElementById("kw-src-mc");
   const kdBtn = document.getElementById("kw-src-koda");
   if (mcBtn) {
-    mcBtn.addEventListener("click", () => {
+    mcBtn.addEventListener("click", async () => {
       _kwClearBackupNotice();
       _kwState.source = "minecraft";
+      if (state.api && typeof state.api.set_profile_source === "function") {
+        const sr = await state.api.set_profile_source("minecraft");
+        if (sr && sr.ok) {
+          state.boot = sr.state;
+          if (typeof renderSourceToggle === "function") renderSourceToggle();
+        }
+      }
       _kwState.profileId = "";
       _kwState.selectedWorld = "";
       _kwState.selectedDetail = null;
@@ -4184,9 +4278,16 @@ function _kodaInitWorldsAndOldVersions() {
     });
   }
   if (kdBtn) {
-    kdBtn.addEventListener("click", () => {
+    kdBtn.addEventListener("click", async () => {
       _kwClearBackupNotice();
       _kwState.source = "koda";
+      if (state.api && typeof state.api.set_profile_source === "function") {
+        const sr = await state.api.set_profile_source("koda");
+        if (sr && sr.ok) {
+          state.boot = sr.state;
+          if (typeof renderSourceToggle === "function") renderSourceToggle();
+        }
+      }
       _kwState.profileId = "";
       _kwState.selectedWorld = "";
       _kwState.selectedDetail = null;

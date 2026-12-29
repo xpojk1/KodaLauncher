@@ -396,6 +396,44 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
+def _estimate_world_created_ts(world_dir: Path, st_dir=None) -> float:
+    """Estima la fecha de creacion real tomando el minimo valido entre metadatos y carpetas clave."""
+    candidates: List[float] = []
+    if st_dir is not None:
+        t_dir = float(getattr(st_dir, "st_birthtime", st_dir.st_ctime))
+        if t_dir > 0:
+            candidates.append(t_dir)
+    for fname in ("level.dat", "level.dat_old"):
+        p = world_dir / fname
+        if p.is_file():
+            try:
+                st = p.stat()
+                for t in (float(getattr(st, "st_birthtime", st.st_ctime)), float(st.st_mtime)):
+                    if t > 0:
+                        candidates.append(t)
+            except OSError:
+                pass
+    for sub in ("region", "stats", "advancements", "players/stats", "players/advancements"):
+        p = world_dir / sub
+        if not p.is_dir():
+            continue
+        try:
+            with os.scandir(p) as it:
+                for entry in it:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    try:
+                        st_e = entry.stat(follow_symlinks=False)
+                        for t in (float(getattr(st_e, "st_birthtime", st_e.st_ctime)), float(st_e.st_mtime)):
+                            if t > 0:
+                                candidates.append(t)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return min(candidates) if candidates else 0.0
+
+
 def _is_minecraft_world_dir(world_dir: Path) -> bool:
     """True solo si la carpeta corresponde a un mundo real de Minecraft Java."""
     if not world_dir.is_dir() or world_dir.name.startswith("."):
@@ -1868,7 +1906,7 @@ class WebBridge:
                     nbt = _read_level_dat_info(level_dat) if level_dat.is_file() else {}
                     try:
                         st_dir = entry.stat()
-                        created_ts = float(getattr(st_dir, "st_birthtime", st_dir.st_ctime))
+                        created_ts = _estimate_world_created_ts(entry, st_dir)
                         dir_mtime = float(st_dir.st_mtime)
                     except OSError:
                         created_ts = 0.0
@@ -1930,7 +1968,7 @@ class WebBridge:
         nbt = _read_level_dat_info(level_dat) if level_dat.is_file() else {}
         try:
             st_dir = world_dir.stat()
-            created_ts = float(getattr(st_dir, "st_birthtime", st_dir.st_ctime))
+            created_ts = _estimate_world_created_ts(world_dir, st_dir)
             dir_mtime = float(st_dir.st_mtime)
         except OSError:
             created_ts = 0.0

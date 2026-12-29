@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="acrylic">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KodaLauncher</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Barra lateral -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+            <path d="M9 6v20M23 6L11.5 16 23 26" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <span class="brand-name">KodaLauncher</span>
+      </div>
+
+      <nav class="nav-list">
+        <button id="nav-home" class="nav-btn active" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/>
+          </svg>
+          <span>Inicio</span>
+        </button>
+
+        <button id="nav-installations" class="nav-btn" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
+            <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+          </svg>
+          <span>Instalaciones</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button id="nav-settings" class="nav-btn nav-gear" type="button" title="Configuraci&oacute;n">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span>Configuraci&oacute;n</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Panel principal -->
+    <div class="main-area">
+      <!-- Barra superior limpia -->
+      <header class="topbar">
+        <div class="segmented" role="tablist" aria-label="Fuente de perfiles">
+          <button id="source-mc" class="seg-btn" type="button">.minecraft</button>
+          <button id="source-koda" class="seg-btn" type="button">KodaLauncher</button>
+        </div>
+
+        <div class="acct-wrap">
+          <button id="acct-trigger" class="acct-pill" type="button">
+            <span class="acct-avatar" id="acct-avatar">
+              <span id="acct-avatar-letter">?</span>
+              <span class="acct-dot" id="acct-dot"></span>
+            </span>
+            <span id="acct-name" class="acct-name">Sin cuenta</span>
+            <svg class="caret" viewBox="0 0 20 20" width="14" height="14" fill="currentColor">
+              <path d="M5.5 7.5l4.5 4.5 4.5-4.5H5.5z"/>
+            </svg>
+          </button>
+
+          <div id="acct-menu" class="acct-menu hidden">
+            <div id="acct-menu-list"></div>
+            <div class="menu-sep"></div>
+            <button id="acct-manage-btn" class="menu-link" type="button">Administrar cuentas...</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Vistas -->
+      <main class="content">
+        <!-- INICIO: Una tarjeta principal limpia -->
+        <section id="view-home" class="view view-home active">
+          <div id="hero-card" class="glass-card hero-card">
+            <div class="hero-glow" aria-hidden="true"></div>
+
+            <div class="hero-top">
+              <div class="hero-icon" id="hero-icon" aria-hidden="true">
+                <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+                  <rect x="6" y="10" width="36" height="32" rx="7" fill="#5c3d28"/>
+                  <path d="M6 17a7 7 0 0 1 7-7h22a7 7 0 0 1 7 7v4l-5 3-6-3-7 4-6-4-6 3-6-3v-4z" fill="#46b65a"/>
+                  <path d="M6 17a7 7 0 0 1 7-7h22a7 7 0 0 1 7 7v1H6v-1z" fill="#63d673"/>
+                </svg>
+              </div>
+              <div class="hero-meta">
+                <span id="hero-badge" class="badge">Minecraft</span>
+                <h1 id="hero-title" class="hero-title">Cargando...</h1>
+                <p id="hero-sub" class="hero-sub">&nbsp;</p>
+              </div>
+            </div>
+
+            <div class="hero-picker-row">
+              <div id="hero-picker-wrap" class="picker-slot"></div>
+              <div id="hero-koda-extras" class="koda-extras hidden">
+                <button id="hero-catalog-btn" class="icon-btn" type="button" title="Actualizar cat&aacute;logo Mojang">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                    <path d="M21 3v6h-6"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="hero-actions">
+              <button id="play-btn" class="play-btn" type="button">
+                <svg id="play-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                  <path d="M7 5.5v13l11-6.5L7 5.5z"/>
+                </svg>
+                <span id="play-label">Jugar</span>
+              </button>
+
+              <button id="open-dir-btn" class="icon-btn action-sq" type="button" title="Abrir carpeta">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>
+                </svg>
+              </button>
+
+              <button id="log-toggle-btn" class="icon-btn action-sq log-trigger" type="button" title="Ver registro">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 6l6 5-6 5"/>
+                  <path d="M12 18h8"/>
+                </svg>
+                <span id="log-dot" class="status-dot hidden"></span>
+              </button>
+
+              <span id="hero-status" class="hero-status hidden"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- INSTALACIONES -->
+        <section id="view-installations" class="view">
+          <div class="section-hdr">
+            <div>
+              <h1 id="inst-title" class="page-title">Instalaciones</h1>
+            </div>
+            <div id="inst-actions" class="hdr-actions"></div>
+          </div>
+          <div id="inst-list" class="inst-list"></div>
+        </section>
+
+        <!-- CONFIGURACION -->
+        <section id="view-settings" class="view">
+          <div class="section-hdr">
+            <h1 class="page-title">Configuraci&oacute;n</h1>
+          </div>
+
+          <div class="settings-grid">
+            <!-- Rendimiento global -->
+            <div class="glass-card settings-card">
+              <h2 class="card-title">Rendimiento global</h2>
+              <p class="card-desc">Se aplica a todos los perfiles (.minecraft y KodaLauncher).</p>
+
+              <div class="field-row">
+                <div class="field-top">
+                  <label for="ram-slider">Memoria RAM</label>
+                  <span id="ram-value" class="mono-pill">4096 MB</span>
+                </div>
+                <input id="ram-slider" class="slider" type="range" min="1" max="16" step="1" value="4" />
+                <div class="slider-scale">
+                  <span>1 GB</span>
+                  <span id="ram-max-label">16 GB</span>
+                </div>
+              </div>
+
+              <div class="field-split">
+                <div class="field-row">
+                  <label>Resoluci&oacute;n (1.13+)</label>
+                  <div id="res-select-wrap"></div>
+                </div>
+                <div class="field-row toggle-row">
+                  <div>
+                    <div class="toggle-title">Snapshots</div>
+                    <div class="toggle-sub">En cat&aacute;logo KodaLauncher</div>
+                  </div>
+                  <label class="switch">
+                    <input id="snap-check" type="checkbox" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Apariencia -->
+            <div class="glass-card settings-card">
+              <h2 class="card-title">Apariencia</h2>
+              <p class="card-desc">Elige entre acabado acr&iacute;lico oscuro o mate, y personaliza el color de acento.</p>
+
+              <div class="field-row">
+                <label>Modo visual</label>
+                <div class="segmented seg-wide">
+                  <button id="theme-acrylic" class="seg-btn" type="button">Acr&iacute;lico oscuro</button>
+                  <button id="theme-dark" class="seg-btn" type="button">Oscuro mate</button>
+                </div>
+              </div>
+
+              <div class="field-row">
+                <label>Color de acento</label>
+                <div class="accent-row">
+                  <div id="accent-swatches" class="swatches"></div>
+                  <label class="custom-color" title="Color personalizado">
+                    <input id="accent-custom" type="color" value="#7c5cff" />
+                    <span>Libre</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cuentas Microsoft -->
+            <div class="glass-card settings-card">
+              <div class="card-hdr-inline">
+                <div>
+                  <h2 class="card-title">Cuentas Microsoft</h2>
+                  <p class="card-desc">Inicio de sesi&oacute;n oficial v&iacute;a OAuth 2.0 Device Code.</p>
+                </div>
+                <button id="btn-ms-login" class="btn-primary-sm" type="button">Agregar cuenta</button>
+              </div>
+              <div id="settings-accounts" class="acct-settings-list"></div>
+            </div>
+
+            <!-- Sistema y Java -->
+            <div class="glass-card settings-card">
+              <div class="card-hdr-inline">
+                <div>
+                  <h2 class="card-title">Sistema</h2>
+                  <p id="settings-mc-summary" class="card-desc">Escaneando .minecraft...</p>
+                </div>
+                <div class="hdr-actions">
+                  <button id="btn-mc-rescan" class="btn-ghost-sm" type="button">Re-escanear</button>
+                  <button id="btn-mc-open" class="btn-ghost-sm" type="button">Abrir .minecraft</button>
+                </div>
+              </div>
+
+              <details id="java-details" class="java-details">
+                <summary>
+                  <span>Runtimes Java detectados</span>
+                  <button id="btn-java-scan" class="btn-ghost-xs" type="button">Actualizar</button>
+                </summary>
+                <div id="java-list" class="java-list">Abre para consultar las instalaciones de Java.</div>
+              </details>
+
+              <div class="version-foot">KodaLauncher v0.1.0</div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Cajon desplegable de registro -->
+  <div id="log-drawer" class="log-drawer hidden">
+    <div class="log-hdr">
+      <span>Registro de lanzamiento</span>
+      <div class="hdr-actions">
+        <button id="log-clear-btn" class="btn-ghost-xs" type="button">Limpiar</button>
+        <button id="log-close-btn" class="btn-ghost-xs" type="button">Cerrar</button>
+      </div>
+    </div>
+    <pre id="log-body" class="log-body"></pre>
+  </div>
+
+  <!-- Modal Microsoft Device Code -->
+  <div id="modal-ms-login" class="modal-backdrop hidden">
+    <div class="glass-card modal-card">
+      <h2 class="card-title">Iniciar sesi&oacute;n con Microsoft</h2>
+      <p id="ms-status-text" class="card-desc">Solicitando c&oacute;digo de dispositivo...</p>
+      <div id="ms-code-box" class="code-box hidden">
+        <span id="ms-code-val">--------</span>
+      </div>
+      <div class="modal-actions">
+        <button id="ms-copy-btn" class="btn-primary-sm hidden" type="button">Copiar c&oacute;digo</button>
+        <button id="ms-open-url-btn" class="btn-ghost-sm hidden" type="button">Abrir navegador</button>
+        <button id="ms-cancel-btn" class="btn-ghost-sm" type="button">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Crear / Renombrar / Eliminar perfil Koda -->
+  <div id="modal-profile" class="modal-backdrop hidden">
+    <div class="glass-card modal-card">
+      <h2 id="pm-title" class="card-title">Perfil</h2>
+      <p id="pm-body" class="card-desc hidden"></p>
+      <div id="pm-input-wrap" class="field-row hidden">
+        <input id="pm-input" class="text-input" type="text" placeholder="Nombre del perfil" maxlength="48" />
+      </div>
+      <p id="pm-error" class="form-error hidden"></p>
+      <div class="modal-actions">
+        <button id="pm-confirm-btn" class="btn-primary-sm" type="button">Confirmar</button>
+        <button id="pm-cancel-btn" class="btn-ghost-sm" type="button">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

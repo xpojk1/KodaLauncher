@@ -113,6 +113,347 @@ def _open_path_in_os(path: Path) -> bool:
         return False
 
 
+
+# === Helpers de Mundos, Datapacks, Shaders y Resource Packs ===
+
+def _fmt_bytes(num: int) -> str:
+    val = float(max(0, int(num)))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            return f"{int(val)} B" if unit == "B" else f"{val:.1f} {unit}"
+        val /= 1024.0
+    return f"{val:.1f} TB"
+
+
+def _fmt_ts_local(ts: Optional[float]) -> str:
+    if not ts or ts <= 0:
+        return "\u2014"
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%d/%m/%Y %H:%M")
+    except (OSError, OverflowError, ValueError):
+        return "\u2014"
+
+
+def _fmt_play_time(ticks: int) -> str:
+    if ticks <= 0:
+        return "\u2014"
+    total_sec = int(ticks // 20)
+    if total_sec < 60:
+        return f"{total_sec}s"
+    hours, rem = divmod(total_sec, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{mins}m {secs}s"
+
+
+def _read_level_dat_info(level_dat: Path) -> Dict[str, Any]:
+    """Lector NBT minimo en Python puro para Data.LevelName, LastPlayed, GameType y Version.Name."""
+    import gzip
+    import struct
+
+    out: Dict[str, Any] = {}
+    if not level_dat.is_file():
+        return out
+    try:
+        try:
+            with gzip.open(level_dat, "rb") as gz:
+                buf = gz.read()
+        except OSError:
+            buf = level_dat.read_bytes()
+    except OSError:
+        return out
+
+    n = len(buf)
+    pos = 0
+
+    def need(k: int) -> None:
+        if pos + k > n:
+            raise ValueError("EOF NBT")
+
+    def read_u16() -> int:
+        nonlocal pos
+        need(2)
+        v = struct.unpack_from(">H", buf, pos)[0]
+        pos += 2
+        return v
+
+    def read_i32() -> int:
+        nonlocal pos
+        need(4)
+        v = struct.unpack_from(">i", buf, pos)[0]
+        pos += 4
+        return v
+
+    def read_i64() -> int:
+        nonlocal pos
+        need(8)
+        v = struct.unpack_from(">q", buf, pos)[0]
+        pos += 8
+        return v
+
+    def read_str() -> str:
+        nonlocal pos
+        ln = read_u16()
+        need(ln)
+        s = buf[pos : pos + ln].decode("utf-8", errors="replace")
+        pos += ln
+        return s
+
+    def skip_payload(tag_type: int, depth: int = 0) -> None:
+        nonlocal pos
+        if depth > 32:
+            raise ValueError("Profundidad NBT excesiva")
+        if tag_type == 1:
+            need(1)
+            pos += 1
+        elif tag_type == 2:
+            need(2)
+            pos += 2
+        elif tag_type in (3, 5):
+            need(4)
+            pos += 4
+        elif tag_type in (4, 6):
+            need(8)
+            pos += 8
+        elif tag_type == 7:
+            ln = max(0, read_i32())
+            need(ln)
+            pos += ln
+        elif tag_type == 8:
+            ln = read_u16()
+            need(ln)
+            pos += ln
+        elif tag_type == 9:
+            need(1)
+            elem = buf[pos]
+            pos += 1
+            cnt = max(0, read_i32())
+            for _ in range(cnt):
+                skip_payload(elem, depth + 1)
+        elif tag_type == 10:
+            while True:
+                need(1)
+                t = buf[pos]
+                pos += 1
+                if t == 0:
+                    break
+                ln = read_u16()
+                need(ln)
+                pos += ln
+                skip_payload(t, depth + 1)
+        elif tag_type == 11:
+            cnt = max(0, read_i32())
+            need(4 * cnt)
+            pos += 4 * cnt
+        elif tag_type == 12:
+            cnt = max(0, read_i32())
+            need(8 * cnt)
+            pos += 8 * cnt
+        elif tag_type == 0:
+            return
+        else:
+            raise ValueError(f"Tag NBT desconocido: {tag_type}")
+
+    def read_version_compound() -> Optional[str]:
+        nonlocal pos
+        ver_name = None
+        while True:
+            need(1)
+            t = buf[pos]
+            pos += 1
+            if t == 0:
+                break
+            k = read_str()
+            if t == 8 and k == "Name":
+                ver_name = read_str()
+            else:
+                skip_payload(t, 3)
+        return ver_name
+
+    def read_data_compound() -> None:
+        nonlocal pos
+        while True:
+            need(1)
+            t = buf[pos]
+            pos += 1
+            if t == 0:
+                break
+            k = read_str()
+            if t == 8 and k == "LevelName":
+                out["level_name"] = read_str()
+            elif t == 4 and k == "LastPlayed":
+                out["last_played_ms"] = read_i64()
+            elif t == 3 and k == "GameType":
+                out["game_type"] = read_i32()
+            elif t == 10 and k == "Version":
+                vn = read_version_compound()
+                if vn:
+                    out["version_name"] = vn
+            else:
+                skip_payload(t, 2)
+
+    try:
+        need(1)
+        root_type = buf[pos]
+        pos += 1
+        if root_type != 10:
+            return out
+        _ = read_str()
+        while True:
+            need(1)
+            t = buf[pos]
+            pos += 1
+            if t == 0:
+                break
+            k = read_str()
+            if t == 10 and k == "Data":
+                read_data_compound()
+                break
+            else:
+                skip_payload(t, 1)
+    except Exception:
+        pass
+    return out
+
+
+def _game_mode_label(gt: Any) -> str:
+    return {
+        0: "Supervivencia",
+        1: "Creativo",
+        2: "Aventura",
+        3: "Espectador",
+    }.get(gt, "")
+
+
+def _read_world_icon_b64(world_dir: Path) -> Optional[str]:
+    icon_path = world_dir / "icon.png"
+    if not icon_path.is_file():
+        return None
+    try:
+        if icon_path.stat().st_size > 512 * 1024:
+            return None
+        raw = icon_path.read_bytes()
+        return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    except OSError:
+        return None
+
+
+def _read_world_play_ticks(world_dir: Path) -> int:
+    # Minecraft 26.1+ movio stats/ -> players/stats/
+    candidates = [world_dir / "stats", world_dir / "players" / "stats"]
+    by_player: Dict[str, int] = {}
+    for stats_dir in candidates:
+        if not stats_dir.is_dir():
+            continue
+        try:
+            for fp in stats_dir.glob("*.json"):
+                try:
+                    data = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                val = 0
+                stats = data.get("stats")
+                if isinstance(stats, dict):
+                    custom = stats.get("minecraft:custom")
+                    if isinstance(custom, dict):
+                        raw = custom.get("minecraft:play_time")
+                        if raw is None:
+                            raw = custom.get("minecraft:play_one_minute")
+                        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+                            val = int(raw)
+                if val == 0:
+                    raw_old = data.get("stat.playOneMinute")
+                    if isinstance(raw_old, (int, float)) and not isinstance(raw_old, bool) and raw_old > 0:
+                        val = int(raw_old)
+                if val > 0:
+                    key = fp.stem.lower()
+                    if val > by_player.get(key, 0):
+                        by_player[key] = val
+        except OSError:
+            continue
+    return sum(by_player.values())
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _list_datapacks(world_dir: Path) -> List[str]:
+    dp_dir = world_dir / "datapacks"
+    if not dp_dir.is_dir():
+        return []
+    items: List[str] = []
+    try:
+        for p in sorted(dp_dir.iterdir(), key=lambda x: x.name.lower()):
+            if p.name.startswith("."):
+                continue
+            if p.is_dir() or p.suffix.lower() == ".zip":
+                items.append(p.name)
+    except OSError:
+        return []
+    return items
+
+
+def _scan_pack_folder(folder: Path) -> List[Dict[str, Any]]:
+    if not folder.is_dir():
+        return []
+    out: List[Dict[str, Any]] = []
+    try:
+        for p in sorted(folder.iterdir(), key=lambda x: x.name.lower()):
+            if p.name.startswith("."):
+                continue
+            if not (p.is_dir() or p.suffix.lower() == ".zip"):
+                continue
+            try:
+                st = p.stat()
+                sz = _dir_size_bytes(p) if p.is_dir() else st.st_size
+                mtime = st.st_mtime
+            except OSError:
+                sz = 0
+                mtime = 0.0
+            out.append({
+                "name": p.name,
+                "is_dir": p.is_dir(),
+                "size_bytes": sz,
+                "size_str": _fmt_bytes(sz),
+                "modified_str": _fmt_ts_local(mtime),
+            })
+    except OSError:
+        return []
+    return out
+
+
+def _safe_child_dir(parent: Path, name: str) -> Optional[Path]:
+    clean = str(name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or clean in (".", ".."):
+        return None
+    try:
+        parent_res = parent.resolve()
+        cand = (parent / clean).resolve()
+        cand.relative_to(parent_res)
+        return cand
+    except (OSError, ValueError):
+        return None
+
+
 class WebBridge:
     def __init__(
         self,
@@ -215,6 +556,7 @@ class WebBridge:
             "show_skin_head": bool(self._settings.get("show_skin_head", True)),
             "skin_head_size": max(50, min(110, int(self._settings.get("skin_head_size") or 74))),
             "allow_modrinth_appdata": bool(self._settings.get("allow_modrinth_appdata", False)),
+            "show_old_versions": bool(self._settings.get("show_old_versions", False)),
             "profile_ram_overrides": self._get_ram_overrides(),
             "profile_loaders": self._get_profile_loaders(),
         }
@@ -523,6 +865,8 @@ class WebBridge:
                 pass
         if "allow_modrinth_appdata" in patch:
             self._settings.set("allow_modrinth_appdata", bool(patch["allow_modrinth_appdata"]), auto_save=False)
+        if "show_old_versions" in patch:
+            self._settings.set("show_old_versions", bool(patch["show_old_versions"]), auto_save=False)
         self._settings.save()
         return {"ok": True, "state": self._build_state_dict()}
 
@@ -1355,3 +1699,217 @@ class WebBridge:
             return {"ok": False, "error": f"No se pudo eliminar el perfil: {exc}"}
 
         return self.rescan_minecraft()
+
+    def _collect_content_sources(self) -> Dict[str, List[Dict[str, str]]]:
+        mc_list: List[Dict[str, str]] = []
+        seen_mc_dirs: set[str] = set()
+        if self._mc_scan and self._mc_scan.mc_dir:
+            root_str = str(self._mc_scan.mc_dir.resolve())
+            seen_mc_dirs.add(os.path.normcase(root_str))
+            mc_list.append({"id": "__mc_root__", "label": ".minecraft (principal)", "game_dir": root_str})
+            for p in (self._mc_scan.profiles or []):
+                try:
+                    gd = str(p.game_dir.resolve())
+                except OSError:
+                    gd = str(p.game_dir)
+                norm = os.path.normcase(gd)
+                if norm not in seen_mc_dirs:
+                    seen_mc_dirs.add(norm)
+                    mc_list.append({"id": p.raw_id, "label": p.name, "game_dir": gd})
+
+        koda_list: List[Dict[str, str]] = []
+        if not self._pm.load_error:
+            raw_profs = []
+            if hasattr(self._pm, "list_profiles"):
+                try:
+                    raw_profs = self._pm.list_profiles() or []
+                except Exception:
+                    raw_profs = []
+            elif hasattr(self._pm, "profiles") and isinstance(self._pm.profiles, list):
+                raw_profs = self._pm.profiles
+            for p in raw_profs:
+                if not isinstance(p, dict):
+                    continue
+                pid = str(p.get("id") or "")
+                pname = str(p.get("name") or pid or "Instancia")
+                pdir = str(p.get("instance_dir") or "")
+                if pid:
+                    koda_list.append({"id": pid, "label": pname, "game_dir": pdir})
+        if not koda_list:
+            vid = self._settings.get_version_for_profile(None)
+            koda_list.append({
+                "id": "__koda_default__",
+                "label": f"Instancia {vid}",
+                "game_dir": str((self._runtime_root / "instances" / vid).resolve()),
+            })
+        return {"minecraft": mc_list, "koda": koda_list}
+
+    def _resolve_content_game_dir(self, source: str, profile_id: str = "") -> tuple[Optional[Path], Optional[str]]:
+        src = str(source or self._settings.get("profile_source") or "minecraft").lower()
+        pid = str(profile_id or "").strip()
+        if src == "minecraft":
+            if pid and pid != "__mc_root__":
+                p = self._find_mc_profile(pid)
+                if p and p.game_dir:
+                    return Path(p.game_dir), None
+            if self._mc_scan and self._mc_scan.mc_dir:
+                return Path(self._mc_scan.mc_dir), None
+            mc_dir = self._get_mc_root_dir()
+            return mc_dir, None
+        else:
+            if not self._pm.load_error:
+                prof = self._pm.get_profile(pid) if (pid and pid != "__koda_default__") else self._pm.get_selected_profile()
+                if prof and prof.get("instance_dir"):
+                    return Path(prof["instance_dir"]), None
+            vid = self._settings.get_version_for_profile(None)
+            return self._runtime_root / "instances" / vid, None
+
+    def list_content_overview(self, source: str = "", profile_id: str = "") -> Dict[str, Any]:
+        src = str(source or self._settings.get("profile_source") or "minecraft").lower()
+        if src not in ("minecraft", "koda"):
+            src = "minecraft"
+        sources = self._collect_content_sources()
+        g_dir, err = self._resolve_content_game_dir(src, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "No se pudo resolver la carpeta.", "sources": sources}
+
+        worlds: List[Dict[str, Any]] = []
+        saves_dir = g_dir / "saves"
+        if saves_dir.is_dir():
+            try:
+                for entry in saves_dir.iterdir():
+                    if not entry.is_dir() or entry.name.startswith("."):
+                        continue
+                    level_dat = entry / "level.dat"
+                    nbt = _read_level_dat_info(level_dat) if level_dat.is_file() else {}
+                    try:
+                        st_dir = entry.stat()
+                        created_ts = float(getattr(st_dir, "st_birthtime", st_dir.st_ctime))
+                        dir_mtime = float(st_dir.st_mtime)
+                    except OSError:
+                        created_ts = 0.0
+                        dir_mtime = 0.0
+                    last_ms = nbt.get("last_played_ms")
+                    if isinstance(last_ms, int) and last_ms > 0:
+                        last_ts = last_ms / 1000.0
+                    elif level_dat.is_file():
+                        try:
+                            last_ts = float(level_dat.stat().st_mtime)
+                        except OSError:
+                            last_ts = dir_mtime
+                    else:
+                        last_ts = dir_mtime
+                    dps = _list_datapacks(entry)
+                    worlds.append({
+                        "folder": entry.name,
+                        "name": str(nbt.get("level_name") or entry.name),
+                        "icon_data_url": _read_world_icon_b64(entry),
+                        "datapacks_count": len(dps),
+                        "created_str": _fmt_ts_local(created_ts),
+                        "last_played_ts": last_ts,
+                        "last_played_str": _fmt_ts_local(last_ts),
+                        "version_name": str(nbt.get("version_name") or ""),
+                        "game_mode": _game_mode_label(nbt.get("game_type")),
+                    })
+            except OSError:
+                pass
+        worlds.sort(key=lambda w: w.get("last_played_ts", 0.0), reverse=True)
+
+        shaders = _scan_pack_folder(g_dir / "shaderpacks")
+        resourcepacks = _scan_pack_folder(g_dir / "resourcepacks")
+        return {
+            "ok": True,
+            "source": src,
+            "profile_id": profile_id,
+            "game_dir": str(g_dir),
+            "exists": g_dir.is_dir(),
+            "sources": sources,
+            "worlds": worlds,
+            "shaders": shaders,
+            "resourcepacks": resourcepacks,
+        }
+
+    def get_world_detail(self, source: str, profile_id: str, world_folder: str) -> Dict[str, Any]:
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        saves_dir = g_dir / "saves"
+        world_dir = _safe_child_dir(saves_dir, world_folder)
+        if world_dir is None or not world_dir.is_dir():
+            return {"ok": False, "error": "No se encontr\u00f3 la carpeta del mundo."}
+
+        level_dat = world_dir / "level.dat"
+        nbt = _read_level_dat_info(level_dat) if level_dat.is_file() else {}
+        try:
+            st_dir = world_dir.stat()
+            created_ts = float(getattr(st_dir, "st_birthtime", st_dir.st_ctime))
+            dir_mtime = float(st_dir.st_mtime)
+        except OSError:
+            created_ts = 0.0
+            dir_mtime = 0.0
+        last_ms = nbt.get("last_played_ms")
+        if isinstance(last_ms, int) and last_ms > 0:
+            last_ts = last_ms / 1000.0
+        elif level_dat.is_file():
+            try:
+                last_ts = float(level_dat.stat().st_mtime)
+            except OSError:
+                last_ts = dir_mtime
+        else:
+            last_ts = dir_mtime
+
+        ticks = _read_world_play_ticks(world_dir)
+        size_b = _dir_size_bytes(world_dir)
+        dps = _list_datapacks(world_dir)
+
+        return {
+            "ok": True,
+            "folder": world_dir.name,
+            "name": str(nbt.get("level_name") or world_dir.name),
+            "icon_data_url": _read_world_icon_b64(world_dir),
+            "created_str": _fmt_ts_local(created_ts),
+            "last_played_str": _fmt_ts_local(last_ts),
+            "play_time_ticks": ticks,
+            "play_time_str": _fmt_play_time(ticks),
+            "size_bytes": size_b,
+            "size_str": _fmt_bytes(size_b),
+            "datapacks_count": len(dps),
+            "datapacks": dps,
+            "version_name": str(nbt.get("version_name") or ""),
+            "game_mode": _game_mode_label(nbt.get("game_type")),
+            "world_dir": str(world_dir),
+        }
+
+    def open_content_folder(self, source: str, profile_id: str, kind: str, world_folder: str = "") -> Dict[str, Any]:
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        k = str(kind or "").lower()
+        target: Optional[Path] = None
+        if k == "saves":
+            target = g_dir / "saves"
+            target.mkdir(parents=True, exist_ok=True)
+        elif k == "shaders":
+            target = g_dir / "shaderpacks"
+            target.mkdir(parents=True, exist_ok=True)
+        elif k == "resourcepacks":
+            target = g_dir / "resourcepacks"
+            target.mkdir(parents=True, exist_ok=True)
+        elif k == "world":
+            wd = _safe_child_dir(g_dir / "saves", world_folder)
+            if wd is None or not wd.is_dir():
+                return {"ok": False, "error": "El mundo no existe."}
+            target = wd
+        elif k == "datapacks":
+            wd = _safe_child_dir(g_dir / "saves", world_folder)
+            if wd is None or not wd.is_dir():
+                return {"ok": False, "error": "El mundo no existe."}
+            target = wd / "datapacks"
+            target.mkdir(parents=True, exist_ok=True)
+        elif k == "root":
+            target = g_dir
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            return {"ok": False, "error": "Tipo de carpeta desconocido."}
+
+        return {"ok": _open_path_in_os(target), "path": str(target)}

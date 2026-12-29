@@ -18,6 +18,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "resolution": "1280x720",
     "use_profile_dir": True,
     "show_snapshots": False,
+    "show_old_versions": False,
     "profile_versions": {},
 }
 

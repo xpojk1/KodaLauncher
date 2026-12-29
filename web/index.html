@@ -43,6 +43,14 @@
           </svg>
           <span>Modpacks</span>
         </button>
+      <button id="nav-worlds" class="nav-btn" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M3.6 9h16.8M3.6 15h16.8"/>
+          <path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+        </svg>
+        <span>Mundos</span>
+      </button>
       </nav>
 
       <div class="sidebar-bottom">
@@ -233,7 +241,72 @@
           <div id="mp-pagination" class="mp-pagination"></div>
         </section>
 
-        <section id="view-settings" class="view">
+        <section id="view-worlds" class="view">
+        <div class="kw-header">
+          <div>
+            <h1 class="kw-title">Mundos y Packs</h1>
+            <p id="kw-dir-label" class="kw-dir-sub">Cargando carpeta...</p>
+          </div>
+          <div class="kw-controls">
+            <div class="kw-src-seg" role="tablist">
+              <button id="kw-src-mc" class="seg-btn active" type="button">.minecraft</button>
+              <button id="kw-src-koda" class="seg-btn" type="button">KodaLauncher</button>
+            </div>
+            <select id="kw-profile-select" class="text-input kw-prof-sel" aria-label="Carpeta o instancia"></select>
+            <button id="kw-refresh-btn" class="btn-ghost-sm" type="button">Actualizar</button>
+          </div>
+        </div>
+
+        <div class="kw-tabs-row">
+          <div class="kw-subtabs" role="tablist">
+            <button id="kw-tab-worlds" class="seg-btn active" type="button" role="tab">Mundos <span id="kw-cnt-worlds" class="kw-cnt">0</span></button>
+            <button id="kw-tab-shaders" class="seg-btn" type="button" role="tab">Shaders <span id="kw-cnt-shaders" class="kw-cnt">0</span></button>
+            <button id="kw-tab-resourcepacks" class="seg-btn" type="button" role="tab">Resource Packs <span id="kw-cnt-rp" class="kw-cnt">0</span></button>
+          </div>
+          <button id="kw-open-active-folder" class="btn-ghost-sm kw-open-btn" type="button">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span id="kw-open-active-label">Abrir carpeta saves</span>
+          </button>
+        </div>
+
+        <div id="kw-panel-worlds" class="kw-panel active">
+          <div class="kw-worlds-grid">
+            <div id="kw-worlds-list" class="kw-worlds-list"></div>
+            <aside id="kw-world-detail" class="kw-detail-card">
+              <div class="kw-empty-detail">Haz clic en un mundo para ver su fecha de creaci&oacute;n, &uacute;ltima vez jugado, tiempo jugado y peso.</div>
+            </aside>
+          </div>
+        </div>
+
+        <div id="kw-panel-shaders" class="kw-panel">
+          <div class="kw-pack-banner">
+            <div>
+              <div class="kw-pack-banner-title">Shaders instalados (<code>shaderpacks/</code>)</div>
+              <div class="kw-pack-banner-sub">Arrastra archivos <code>.zip</code> o carpetas de shaders para usarlos en el juego.</div>
+            </div>
+            <button id="kw-open-shaders-btn" class="btn-primary-sm kw-open-btn" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Abrir carpeta de Shaders</span>
+            </button>
+          </div>
+          <div id="kw-shaders-list" class="kw-packs-list"></div>
+        </div>
+
+        <div id="kw-panel-resourcepacks" class="kw-panel">
+          <div class="kw-pack-banner">
+            <div>
+              <div class="kw-pack-banner-title">Resource Packs instalados (<code>resourcepacks/</code>)</div>
+              <div class="kw-pack-banner-sub">Arrastra tus paquetes de texturas <code>.zip</code> o carpetas aqu&iacute;.</div>
+            </div>
+            <button id="kw-open-rp-btn" class="btn-primary-sm kw-open-btn" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Abrir carpeta de Resource Packs</span>
+            </button>
+          </div>
+          <div id="kw-rp-list" class="kw-packs-list"></div>
+        </div>
+      </section>
+      <section id="view-settings" class="view">
           <div class="section-hdr">
             <h1 class="page-title">Configuraci&oacute;n</h1>
           </div>
@@ -334,7 +407,46 @@
                   <input id="snap-check" type="checkbox" />
                   <span class="switch-track"></span>
                 </label>
+              
+          <div class="koda-old-ver-row">
+            <div>
+              <div class="koda-old-ver-title">Versiones antiguas (Beta / Alpha)</div>
+              <div class="koda-old-ver-desc">Muestra versiones hist&oacute;ricas (old_beta y old_alpha) al crear o editar perfiles de .minecraft.</div>
+            </div>
+            <label class="switch" title="Mostrar u ocultar cabeza 3D">
+                  <input id="skin-head-toggle" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </label>
               </div>
+
+              <div id="skin-head-size-row" class="field-row">
+                <div class="field-top">
+                  <label for="skin-size-slider">Tama&ntilde;o</label>
+                  <div class="field-inline-actions">
+                    <button id="skin-size-reset" class="btn-ghost-xs" type="button">Restablecer</button>
+                    <span id="skin-size-value" class="mono-pill">74 px</span>
+                  </div>
+                </div>
+                <input id="skin-size-slider" class="slider" type="range" min="50" max="110" step="2" value="74" />
+                <div class="slider-scale">
+                  <span>50 px</span>
+                  <span>110 px</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-card settings-card">
+              <div class="card-hdr-inline" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">Cat&aacute;logo</h2>
+                  <p class="card-desc">Mostrar snapshots y versiones de prueba en KodaLauncher.</p>
+                </div>
+                <label class="switch">
+                  <input id="old-versions-check" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+          </div>
+        </div>
             </div>
 
             <div class="glass-card settings-card">

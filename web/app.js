@@ -1956,6 +1956,8 @@ function renderSettings() {
 
   applySkinHeadControls(s.show_skin_head !== false, s.skin_head_size || 74);
   $("allow-mc-modrinth-check").checked = Boolean(s.allow_modrinth_appdata);
+  const _oldVerChk = $("old-versions-check");
+  if (_oldVerChk) _oldVerChk.checked = Boolean(s.show_old_versions);
   setSettingsTab(state.settingsTab, false);
   applyTheme(s.theme_mode, s.accent_color);
 }
@@ -3313,10 +3315,14 @@ function openMcProfileModal(mode, profile = null) {
           typeof v === "string" ? { id: v, type: "release" } : { id: v.id, type: v.type || "release" }
         );
 
+    const showOld = Boolean(state.boot && state.boot.settings && state.boot.settings.show_old_versions);
     catVers.forEach((v) => {
       if (!v || !v.id) return;
-      if (v.type !== "release" && !showSnaps) return;
-      pushOpt(v.id, v.type === "release" ? v.id : `${v.id} (${v.type})`);
+      if (v.type === "snapshot" && !showSnaps) return;
+      if ((v.type === "old_beta" || v.type === "old_alpha") && !showOld) return;
+      if (v.type !== "release" && v.type !== "snapshot" && v.type !== "old_beta" && v.type !== "old_alpha") return;
+      const vtag = v.type === "old_beta" ? "beta" : (v.type === "old_alpha" ? "alpha" : v.type);
+      pushOpt(v.id, v.type === "release" ? v.id : `${v.id} (${vtag})`);
     });
 
     pushOpt("__custom__", "Otra versi\u00f3n (escribir manualmente)...");
@@ -3514,4 +3520,355 @@ async function _kodaCheckMcScanSeq(pollData) {
   } finally {
     _kodaMcRefreshInFlight = false;
   }
+}
+
+
+/* === Modulo Mundos y Packs + Toggle Versiones Antiguas === */
+const _kwState = {
+  inited: false,
+  source: "minecraft",
+  profileId: "",
+  tab: "worlds",
+  selectedWorld: "",
+  data: null,
+};
+
+function _kwPlaceholderIconSvg(size = 24) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`;
+}
+
+function _kwFolderSvg(size = 14) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+}
+
+function _kwSetTab(tab) {
+  _kwState.tab = tab;
+  const map = [
+    ["worlds", "kw-tab-worlds", "kw-panel-worlds", "Abrir carpeta saves"],
+    ["shaders", "kw-tab-shaders", "kw-panel-shaders", "Abrir carpeta Shaders"],
+    ["resourcepacks", "kw-tab-resourcepacks", "kw-panel-resourcepacks", "Abrir carpeta Resource Packs"],
+  ];
+  map.forEach(([key, btnId, pnlId, lbl]) => {
+    const b = document.getElementById(btnId);
+    const p = document.getElementById(pnlId);
+    if (b) b.classList.toggle("active", key === tab);
+    if (p) p.classList.toggle("active", key === tab);
+    if (key === tab) {
+      const openLbl = document.getElementById("kw-open-active-label");
+      if (openLbl) openLbl.textContent = lbl;
+    }
+  });
+}
+
+function _kwUpdateSrcButtons() {
+  const mcBtn = document.getElementById("kw-src-mc");
+  const kdBtn = document.getElementById("kw-src-koda");
+  if (mcBtn) mcBtn.classList.toggle("active", _kwState.source === "minecraft");
+  if (kdBtn) kdBtn.classList.toggle("active", _kwState.source === "koda");
+}
+
+function _kwPopulateProfileSelect(sources) {
+  const sel = document.getElementById("kw-profile-select");
+  if (!sel || !sources) return;
+  const list = _kwState.source === "koda" ? (sources.koda || []) : (sources.minecraft || []);
+  sel.innerHTML = list
+    .map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`)
+    .join("");
+  if (list.some((x) => x.id === _kwState.profileId)) {
+    sel.value = _kwState.profileId;
+  } else if (list.length > 0) {
+    _kwState.profileId = list[0].id;
+    sel.value = list[0].id;
+  } else {
+    _kwState.profileId = "";
+  }
+  sel.style.display = list.length > 1 ? "" : "none";
+}
+
+function _kwRenderPacksList(elId, items, emptyText) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!items || !items.length) {
+    el.innerHTML = `<div class="kw-empty-list">${escapeHtml(emptyText)}</div>`;
+    return;
+  }
+  el.innerHTML = items
+    .map(
+      (it) => `
+      <div class="kw-pack-row">
+        <div class="kw-pack-name">${escapeHtml(it.name)}</div>
+        <div class="kw-pack-meta">${escapeHtml(it.is_dir ? "Carpeta" : "ZIP")} &middot; ${escapeHtml(it.size_str || "0 B")} &middot; ${escapeHtml(it.modified_str || "\u2014")}</div>
+      </div>`
+    )
+    .join("");
+}
+
+async function _kwSelectWorld(folderName) {
+  _kwState.selectedWorld = folderName;
+  document.querySelectorAll(".kw-world-card").forEach((c) => {
+    c.classList.toggle("selected", c.dataset.folder === folderName);
+  });
+  const detailEl = document.getElementById("kw-world-detail");
+  if (!detailEl) return;
+  detailEl.innerHTML = `<div class="kw-empty-detail">Leyendo informaci&oacute;n de ${escapeHtml(folderName)}...</div>`;
+  try {
+    const res = await state.api.get_world_detail(_kwState.source, _kwState.profileId, folderName);
+    if (_kwState.selectedWorld !== folderName) return;
+    if (!res || !res.ok) {
+      detailEl.innerHTML = `<div class="kw-empty-detail">${escapeHtml((res && res.error) || "No se pudo leer el mundo.")}</div>`;
+      return;
+    }
+    const iconHtml = res.icon_data_url
+      ? `<img class="kw-detail-icon" src="${res.icon_data_url}" alt="Icono" />`
+      : `<div class="kw-detail-icon">${_kwPlaceholderIconSvg(32)}</div>`;
+    const badges = [];
+    if (res.version_name) badges.push(`<span class="kw-badge">${escapeHtml(res.version_name)}</span>`);
+    if (res.game_mode) badges.push(`<span class="kw-badge">${escapeHtml(res.game_mode)}</span>`);
+    const dpChips =
+      res.datapacks && res.datapacks.length
+        ? res.datapacks.map((d) => `<span class="kw-dp-chip">${escapeHtml(d)}</span>`).join("")
+        : `<span style="font-size:12px;color:var(--text-dim,#9aa0b4)">Sin datapacks instalados</span>`;
+
+    detailEl.innerHTML = `
+      <div class="kw-detail-top">
+        ${iconHtml}
+        <div style="min-width:0;flex:1">
+          <h3 class="kw-detail-title">${escapeHtml(res.name || res.folder)}</h3>
+          <div class="kw-detail-folder">${escapeHtml(res.folder)}</div>
+          ${badges.length ? `<div class="kw-badges">${badges.join("")}</div>` : ""}
+        </div>
+      </div>
+      <div class="kw-stats-grid">
+        <div class="kw-stat-box">
+          <div class="kw-stat-label">Fecha de creaci&oacute;n</div>
+          <div class="kw-stat-val">${escapeHtml(res.created_str || "\u2014")}</div>
+        </div>
+        <div class="kw-stat-box">
+          <div class="kw-stat-label">&Uacute;ltima vez jugado</div>
+          <div class="kw-stat-val">${escapeHtml(res.last_played_str || "\u2014")}</div>
+        </div>
+        <div class="kw-stat-box">
+          <div class="kw-stat-label">Tiempo jugado</div>
+          <div class="kw-stat-val">${escapeHtml(res.play_time_str || "\u2014")}</div>
+        </div>
+        <div class="kw-stat-box">
+          <div class="kw-stat-label">Peso del mundo</div>
+          <div class="kw-stat-val">${escapeHtml(res.size_str || "\u2014")}</div>
+        </div>
+      </div>
+      <div class="kw-dp-box">
+        <div class="kw-stat-label">Datapacks (${res.datapacks_count || 0})</div>
+        <div class="kw-dp-list">${dpChips}</div>
+      </div>
+      <div class="kw-detail-actions">
+        <button id="kw-det-open-world" class="btn-ghost-sm kw-open-btn" type="button">${_kwFolderSvg(14)}<span>Abrir carpeta</span></button>
+        <button id="kw-det-open-dp" class="btn-primary-sm kw-open-btn" type="button">${_kwFolderSvg(14)}<span>Abrir datapacks</span></button>
+      </div>
+    `;
+    const bw = detailEl.querySelector("#kw-det-open-world");
+    if (bw) bw.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "world", res.folder));
+    const bd = detailEl.querySelector("#kw-det-open-dp");
+    if (bd) bd.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "datapacks", res.folder));
+  } catch (_err) {
+    detailEl.innerHTML = `<div class="kw-empty-detail">Error leyendo los datos del mundo.</div>`;
+  }
+}
+
+async function _kwLoadOverview() {
+  if (!state.api || typeof state.api.list_content_overview !== "function") return;
+  const dirEl = document.getElementById("kw-dir-label");
+  if (dirEl) dirEl.textContent = "Cargando...";
+  try {
+    const res = await state.api.list_content_overview(_kwState.source, _kwState.profileId);
+    if (!res || !res.ok) {
+      if (dirEl) dirEl.textContent = (res && res.error) || "Error leyendo carpeta.";
+      return;
+    }
+    _kwState.data = res;
+    _kwPopulateProfileSelect(res.sources);
+    if (dirEl) dirEl.textContent = res.game_dir || "";
+
+    const worlds = res.worlds || [];
+    const shaders = res.shaders || [];
+    const rps = res.resourcepacks || [];
+
+    const cw = document.getElementById("kw-cnt-worlds");
+    const cs = document.getElementById("kw-cnt-shaders");
+    const cr = document.getElementById("kw-cnt-rp");
+    if (cw) cw.textContent = String(worlds.length);
+    if (cs) cs.textContent = String(shaders.length);
+    if (cr) cr.textContent = String(rps.length);
+
+    const listEl = document.getElementById("kw-worlds-list");
+    const detailEl = document.getElementById("kw-world-detail");
+    if (listEl) {
+      listEl.innerHTML = "";
+      if (!worlds.length) {
+        listEl.innerHTML = `<div class="kw-empty-list">No hay mundos en <code>saves/</code> todav&iacute;a.</div>`;
+        if (detailEl) detailEl.innerHTML = `<div class="kw-empty-detail">Crea un mundo en el juego o abre la carpeta <code>saves/</code> para pegar uno.</div>`;
+        _kwState.selectedWorld = "";
+      } else {
+        worlds.forEach((w) => {
+          const card = document.createElement("div");
+          card.className = "kw-world-card" + (w.folder === _kwState.selectedWorld ? " selected" : "");
+          card.dataset.folder = w.folder;
+
+          const iconHtml = w.icon_data_url
+            ? `<img class="kw-world-icon" src="${w.icon_data_url}" alt="" />`
+            : `<div class="kw-world-icon">${_kwPlaceholderIconSvg(22)}</div>`;
+          const subBits = [w.folder];
+          if (w.last_played_str && w.last_played_str !== "\u2014") subBits.push(w.last_played_str);
+          if (w.version_name) subBits.push(w.version_name);
+
+          card.innerHTML = `
+            ${iconHtml}
+            <div class="kw-world-meta">
+              <div class="kw-world-name">${escapeHtml(w.name || w.folder)}</div>
+              <div class="kw-world-sub">${escapeHtml(subBits.join(" \u00b7 "))}</div>
+            </div>
+            <div class="kw-world-actions">
+              <button class="kw-dp-btn" type="button" title="Abrir carpeta datapacks/">${_kwFolderSvg(13)}<span>Datapacks (${w.datapacks_count || 0})</span></button>
+              <button class="btn-ghost-xs" type="button" title="Abrir carpeta del mundo">${_kwFolderSvg(13)}</button>
+            </div>
+          `;
+          const [dpBtn, wBtn] = card.querySelectorAll("button");
+          dpBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.api.open_content_folder(_kwState.source, _kwState.profileId, "datapacks", w.folder);
+          });
+          wBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.api.open_content_folder(_kwState.source, _kwState.profileId, "world", w.folder);
+          });
+          card.addEventListener("click", () => _kwSelectWorld(w.folder));
+          listEl.appendChild(card);
+        });
+
+        const keep = worlds.some((w) => w.folder === _kwState.selectedWorld)
+          ? _kwState.selectedWorld
+          : worlds[0].folder;
+        _kwSelectWorld(keep);
+      }
+    }
+
+    _kwRenderPacksList("kw-shaders-list", shaders, "No hay shaders en shaderpacks/. Usa el bot\u00f3n de arriba para abrir la carpeta.");
+    _kwRenderPacksList("kw-rp-list", rps, "No hay paquetes de recursos en resourcepacks/. Usa el bot\u00f3n de arriba para abrir la carpeta.");
+  } catch (_err) {
+    if (dirEl) dirEl.textContent = "Error al cargar Mundos y Packs.";
+  }
+}
+
+function _kwHideWorldsView() {
+  const navW = document.getElementById("nav-worlds");
+  const viewW = document.getElementById("view-worlds");
+  if (navW) navW.classList.remove("active");
+  if (viewW) viewW.classList.remove("active");
+}
+
+function _kwShowWorldsView() {
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+  const navW = document.getElementById("nav-worlds");
+  const viewW = document.getElementById("view-worlds");
+  if (navW) navW.classList.add("active");
+  if (viewW) viewW.classList.add("active");
+  state.activeView = "worlds";
+  if (!_kwState.inited) {
+    _kwState.inited = true;
+    const prefSrc = (state.boot && state.boot.settings && state.boot.settings.profile_source) || "minecraft";
+    _kwState.source = prefSrc === "koda" ? "koda" : "minecraft";
+    _kwUpdateSrcButtons();
+  }
+  _kwLoadOverview();
+}
+
+function _kodaInitWorldsAndOldVersions() {
+  const navW = document.getElementById("nav-worlds");
+  if (!navW || navW.dataset.kwBound === "1") return;
+  navW.dataset.kwBound = "1";
+
+  navW.addEventListener("click", _kwShowWorldsView);
+  ["nav-home", "nav-modpacks", "nav-settings"].forEach((id) => {
+    const b = document.getElementById(id);
+    if (b) b.addEventListener("click", _kwHideWorldsView);
+  });
+  ["nav-back-btn", "nav-fwd-btn"].forEach((id) => {
+    const b = document.getElementById(id);
+    if (b) {
+      b.addEventListener("click", () => {
+        setTimeout(() => {
+          const otherActive = Array.from(document.querySelectorAll(".view.active")).some((v) => v.id !== "view-worlds");
+          if (otherActive) _kwHideWorldsView();
+        }, 0);
+      });
+    }
+  });
+
+  const mcBtn = document.getElementById("kw-src-mc");
+  const kdBtn = document.getElementById("kw-src-koda");
+  if (mcBtn) {
+    mcBtn.addEventListener("click", () => {
+      _kwState.source = "minecraft";
+      _kwState.profileId = "";
+      _kwState.selectedWorld = "";
+      _kwUpdateSrcButtons();
+      _kwLoadOverview();
+    });
+  }
+  if (kdBtn) {
+    kdBtn.addEventListener("click", () => {
+      _kwState.source = "koda";
+      _kwState.profileId = "";
+      _kwState.selectedWorld = "";
+      _kwUpdateSrcButtons();
+      _kwLoadOverview();
+    });
+  }
+
+  const sel = document.getElementById("kw-profile-select");
+  if (sel) {
+    sel.addEventListener("change", () => {
+      _kwState.profileId = sel.value;
+      _kwState.selectedWorld = "";
+      _kwLoadOverview();
+    });
+  }
+  const refBtn = document.getElementById("kw-refresh-btn");
+  if (refBtn) refBtn.addEventListener("click", _kwLoadOverview);
+
+  const tabW = document.getElementById("kw-tab-worlds");
+  const tabS = document.getElementById("kw-tab-shaders");
+  const tabR = document.getElementById("kw-tab-resourcepacks");
+  if (tabW) tabW.addEventListener("click", () => _kwSetTab("worlds"));
+  if (tabS) tabS.addEventListener("click", () => _kwSetTab("shaders"));
+  if (tabR) tabR.addEventListener("click", () => _kwSetTab("resourcepacks"));
+
+  const openAct = document.getElementById("kw-open-active-folder");
+  if (openAct) {
+    openAct.addEventListener("click", () => {
+      const kind = _kwState.tab === "worlds" ? "saves" : _kwState.tab;
+      state.api.open_content_folder(_kwState.source, _kwState.profileId, kind, "");
+    });
+  }
+  const openSh = document.getElementById("kw-open-shaders-btn");
+  if (openSh) openSh.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "shaders", ""));
+  const openRp = document.getElementById("kw-open-rp-btn");
+  if (openRp) openRp.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "resourcepacks", ""));
+
+  const oldChk = document.getElementById("old-versions-check");
+  if (oldChk && oldChk.dataset.kwBound !== "1") {
+    oldChk.dataset.kwBound = "1";
+    oldChk.addEventListener("change", async (e) => {
+      if (!state.api || typeof state.api.update_settings !== "function") return;
+      const res = await state.api.update_settings({ show_old_versions: Boolean(e.target.checked) });
+      if (res && res.state) state.boot = res.state;
+      else if (state.boot && state.boot.settings) state.boot.settings.show_old_versions = Boolean(e.target.checked);
+    });
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", _kodaInitWorldsAndOldVersions);
+} else {
+  _kodaInitWorldsAndOldVersions();
 }

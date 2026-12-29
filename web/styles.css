@@ -1416,11 +1416,11 @@ html[data-theme="dark"] .hero-glow {
 
 .skin-stage {
   position: relative;
-  width: 136px;
-  height: 120px;
+  width: calc(var(--head-size, 74px) * 1.58);
+  height: calc(var(--head-size, 74px) * 1.62);
   display: grid;
   place-items: center;
-  perspective: 540px;
+  perspective: calc(var(--head-size, 74px) * 7.3);
   cursor: grab;
   touch-action: none;
 }
@@ -1430,15 +1430,15 @@ html[data-theme="dark"] .hero-glow {
 }
 
 .skin-cube {
-  --s: 74px;
-  --o: 84px;
+  --s: var(--head-size, 74px);
+  --o: calc(var(--head-size, 74px) * 9 / 8);
   position: relative;
   width: var(--s);
   height: var(--s);
   transform-style: preserve-3d;
   transform: rotateX(-12deg) rotateY(-24deg);
   will-change: transform;
-  margin-top: -10px;
+  margin-top: calc(var(--head-size, 74px) * -0.14);
 }
 
 .cube-layer {
@@ -1505,12 +1505,52 @@ html[data-theme="dark"] .hero-glow {
 
 .skin-floor-shadow {
   position: absolute;
-  bottom: 6px;
+  bottom: calc(var(--head-size, 74px) * 0.08);
   left: 50%;
-  width: 78px;
-  height: 15px;
+  width: calc(var(--head-size, 74px) * 1.06);
+  height: calc(var(--head-size, 74px) * 0.2);
   transform: translateX(-50%);
   border-radius: 50%;
   background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.52) 0%, rgba(0, 0, 0, 0) 72%);
   pointer-events: none;
+}
+
+
+/* Sub-pestanas y controles de Configuracion reorganizada */
+.settings-tabs {
+  margin-bottom: 16px;
+}
+
+.settings-panel {
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-panel.active {
+  display: flex;
+}
+
+.field-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field-row.is-disabled {
+  opacity: 0.45;
+}
+
+.slider:disabled {
+  cursor: not-allowed;
+}
+
+.slider:disabled::-webkit-slider-thumb {
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.btn-ghost-xs:disabled {
+  opacity: 0.4;
+  cursor: default;
 }

@@ -186,11 +186,18 @@
             <h1 class="page-title">Configuraci&oacute;n</h1>
           </div>
 
-          <div class="settings-grid">
-            <!-- Rendimiento global -->
+          <div class="segmented seg-wide settings-tabs" role="tablist" aria-label="Categor&iacute;as de configuraci&oacute;n">
+            <button id="stab-game" class="seg-btn active" type="button" role="tab">Juego</button>
+            <button id="stab-launcher" class="seg-btn" type="button" role="tab">Launcher</button>
+            <button id="stab-accounts" class="seg-btn" type="button" role="tab">Cuentas</button>
+            <button id="stab-system" class="seg-btn" type="button" role="tab">Sistema</button>
+          </div>
+
+          <!-- Juego -->
+          <div id="spanel-game" class="settings-panel active" role="tabpanel">
             <div class="glass-card settings-card">
-              <h2 class="card-title">Rendimiento global</h2>
-              <p class="card-desc">Se aplica a todos los perfiles (.minecraft y KodaLauncher).</p>
+              <h2 class="card-title">Rendimiento y pantalla</h2>
+              <p class="card-desc">Se aplica globalmente a todos los perfiles (.minecraft y KodaLauncher).</p>
 
               <div class="field-row">
                 <div class="field-top">
@@ -204,28 +211,18 @@
                 </div>
               </div>
 
-              <div class="field-split">
-                <div class="field-row">
-                  <label>Resoluci&oacute;n (1.13+)</label>
-                  <div id="res-select-wrap"></div>
-                </div>
-                <div class="field-row toggle-row">
-                  <div>
-                    <div class="toggle-title">Snapshots</div>
-                    <div class="toggle-sub">En cat&aacute;logo KodaLauncher</div>
-                  </div>
-                  <label class="switch">
-                    <input id="snap-check" type="checkbox" />
-                    <span class="switch-track"></span>
-                  </label>
-                </div>
+              <div class="field-row" style="max-width:320px">
+                <label>Resoluci&oacute;n (1.13+)</label>
+                <div id="res-select-wrap"></div>
               </div>
             </div>
+          </div>
 
-            <!-- Apariencia -->
+          <!-- Launcher -->
+          <div id="spanel-launcher" class="settings-panel" role="tabpanel">
             <div class="glass-card settings-card">
               <h2 class="card-title">Apariencia</h2>
-              <p class="card-desc">Elige entre acabado acr&iacute;lico oscuro o mate, y personaliza el color de acento.</p>
+              <p class="card-desc">Acabado visual y color de acento de la interfaz.</p>
 
               <div class="field-row">
                 <label>Modo visual</label>
@@ -247,7 +244,50 @@
               </div>
             </div>
 
-            <!-- Cuentas Microsoft -->
+            <div class="glass-card settings-card">
+              <div class="card-hdr-inline" style="margin-bottom:4px">
+                <div>
+                  <h2 class="card-title">Cabeza 3D</h2>
+                  <p class="card-desc">Avatar interactivo debajo del selector de cuenta.</p>
+                </div>
+                <label class="switch" title="Mostrar u ocultar cabeza 3D">
+                  <input id="skin-head-toggle" type="checkbox" checked />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+
+              <div id="skin-head-size-row" class="field-row">
+                <div class="field-top">
+                  <label for="skin-size-slider">Tama&ntilde;o</label>
+                  <div class="field-inline-actions">
+                    <button id="skin-size-reset" class="btn-ghost-xs" type="button">Restablecer</button>
+                    <span id="skin-size-value" class="mono-pill">74 px</span>
+                  </div>
+                </div>
+                <input id="skin-size-slider" class="slider" type="range" min="50" max="110" step="2" value="74" />
+                <div class="slider-scale">
+                  <span>50 px</span>
+                  <span>110 px</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-card settings-card">
+              <div class="card-hdr-inline" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">Cat&aacute;logo</h2>
+                  <p class="card-desc">Mostrar snapshots y versiones de prueba en KodaLauncher.</p>
+                </div>
+                <label class="switch">
+                  <input id="snap-check" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cuentas -->
+          <div id="spanel-accounts" class="settings-panel" role="tabpanel">
             <div class="glass-card settings-card">
               <div class="card-hdr-inline">
                 <div>
@@ -258,12 +298,14 @@
               </div>
               <div id="settings-accounts" class="acct-settings-list"></div>
             </div>
+          </div>
 
-            <!-- Sistema y Java -->
+          <!-- Sistema -->
+          <div id="spanel-system" class="settings-panel" role="tabpanel">
             <div class="glass-card settings-card">
               <div class="card-hdr-inline">
                 <div>
-                  <h2 class="card-title">Sistema</h2>
+                  <h2 class="card-title">Sistema y Java</h2>
                   <p id="settings-mc-summary" class="card-desc">Escaneando .minecraft...</p>
                 </div>
                 <div class="hdr-actions">

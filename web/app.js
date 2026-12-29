@@ -35,6 +35,7 @@ const state = {
   accentTimer: null,
   acctColorTimers: {},
   modalAction: null,
+  settingsTab: "game",
 };
 
 const skinCtrl = {
@@ -263,7 +264,7 @@ function stepSkinLoop(ts) {
   const dt = Math.min((ts - skinCtrl.lastFrameTs) / 1000, 0.05);
   skinCtrl.lastFrameTs = ts;
 
-  if (state.activeView !== "home" || document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") return;
   if ($("skin-showcase").classList.contains("hidden")) return;
 
   if (!skinCtrl.dragging) {
@@ -346,13 +347,20 @@ function bindSkinStageEvents() {
 async function syncSkinShowcase() {
   const box = $("skin-showcase");
   const active = state.boot && state.boot.active_account;
-  if (!active) {
+  const settings = (state.boot && state.boot.settings) || {};
+  const showHead = settings.show_skin_head !== false;
+  const headSize = Math.max(50, Math.min(110, parseInt(settings.skin_head_size, 10) || 74));
+  box.style.setProperty("--head-size", `${headSize}px`);
+
+  if (!active || !showHead) {
     box.classList.add("hidden");
-    skinCtrl.uuid = null;
+    if (!active) skinCtrl.uuid = null;
     return;
   }
 
-  box.classList.toggle("hidden", state.activeView !== "home");
+  const SKIN_WIDE_MIN_WIDTH = 1520;
+  const canShowHere = state.activeView === "home" || window.innerWidth >= SKIN_WIDE_MIN_WIDTH;
+  box.classList.toggle("hidden", !canShowHere);
 
   if (skinCtrl.uuid === active.uuid) return;
   const targetUuid = active.uuid;
@@ -868,6 +876,32 @@ function renderInstallations() {
   }
 }
 
+function setSettingsTab(tab, refreshJava = false) {
+  const valid = ["game", "launcher", "accounts", "system"];
+  const next = valid.includes(tab) ? tab : "game";
+  state.settingsTab = next;
+  valid.forEach((t) => {
+    const btn = $(`stab-${t}`);
+    const panel = $(`spanel-${t}`);
+    if (btn) btn.classList.toggle("active", t === next);
+    if (panel) panel.classList.toggle("active", t === next);
+  });
+  if (refreshJava && next === "system" && $("java-details").open) {
+    loadJavas();
+  }
+}
+
+function applySkinHeadControls(show, size) {
+  const safeSize = Math.max(50, Math.min(110, parseInt(size, 10) || 74));
+  $("skin-head-toggle").checked = Boolean(show);
+  $("skin-size-slider").value = String(safeSize);
+  $("skin-size-value").textContent = `${safeSize} px`;
+  $("skin-size-slider").disabled = !show;
+  $("skin-head-size-row").classList.toggle("is-disabled", !show);
+  $("skin-size-reset").disabled = !show || safeSize === 74;
+  $("skin-showcase").style.setProperty("--head-size", `${safeSize}px`);
+}
+
 function renderSettings() {
   const b = state.boot;
   const s = b.settings;
@@ -985,6 +1019,8 @@ function renderSettings() {
     $("settings-mc-summary").textContent = "No se encontr\u00f3 carpeta .minecraft est\u00e1ndar.";
   }
 
+  applySkinHeadControls(s.show_skin_head !== false, s.skin_head_size || 74);
+  setSettingsTab(state.settingsTab, false);
   applyTheme(s.theme_mode, s.accent_color);
 }
 
@@ -1221,6 +1257,48 @@ function bindEvents() {
     }
   });
 
+  ["game", "launcher", "accounts", "system"].forEach((t) => {
+    $(`stab-${t}`).addEventListener("click", () => setSettingsTab(t, true));
+  });
+
+  $("skin-head-toggle").addEventListener("change", async (e) => {
+    const checked = e.target.checked;
+    const curSize = parseInt($("skin-size-slider").value, 10) || 74;
+    if (state.boot && state.boot.settings) state.boot.settings.show_skin_head = checked;
+    applySkinHeadControls(checked, curSize);
+    syncSkinShowcase();
+    const res = await state.api.update_settings({ show_skin_head: checked });
+    if (res && res.ok) {
+      state.boot = res.state;
+      syncSkinShowcase();
+    }
+  });
+
+  $("skin-size-slider").addEventListener("input", (e) => {
+    const sz = Math.max(50, Math.min(110, parseInt(e.target.value, 10) || 74));
+    if (state.boot && state.boot.settings) state.boot.settings.skin_head_size = sz;
+    applySkinHeadControls($("skin-head-toggle").checked, sz);
+  });
+
+  $("skin-size-slider").addEventListener("change", async (e) => {
+    const sz = Math.max(50, Math.min(110, parseInt(e.target.value, 10) || 74));
+    const res = await state.api.update_settings({ skin_head_size: sz });
+    if (res && res.ok) {
+      state.boot = res.state;
+      syncSkinShowcase();
+    }
+  });
+
+  $("skin-size-reset").addEventListener("click", async () => {
+    if (state.boot && state.boot.settings) state.boot.settings.skin_head_size = 74;
+    applySkinHeadControls($("skin-head-toggle").checked, 74);
+    const res = await state.api.update_settings({ skin_head_size: 74 });
+    if (res && res.ok) {
+      state.boot = res.state;
+      syncSkinShowcase();
+    }
+  });
+
   $("theme-acrylic").addEventListener("click", async () => {
     applyTheme("acrylic", state.boot.settings.accent_color);
     const res = await state.api.update_settings({ theme_mode: "acrylic" });
@@ -1305,6 +1383,7 @@ function bindEvents() {
   });
 
   bindSkinStageEvents();
+  window.addEventListener("resize", () => syncSkinShowcase());
 }
 
 async function initApp() {

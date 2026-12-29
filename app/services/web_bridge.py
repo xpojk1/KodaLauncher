@@ -204,6 +204,8 @@ class WebBridge:
             "use_profile_dir": bool(self._settings.get("use_profile_dir", True)),
             "theme_mode": str(self._settings.get("theme_mode") or "acrylic"),
             "accent_color": str(self._settings.get("accent_color") or "#7c5cff"),
+            "show_skin_head": bool(self._settings.get("show_skin_head", True)),
+            "skin_head_size": max(50, min(110, int(self._settings.get("skin_head_size") or 74))),
         }
 
         with self._lock:
@@ -491,6 +493,14 @@ class WebBridge:
             val = str(patch["accent_color"]).strip()
             if len(val) == 7 and val.startswith("#"):
                 self._settings.set("accent_color", val, auto_save=False)
+        if "show_skin_head" in patch:
+            self._settings.set("show_skin_head", bool(patch["show_skin_head"]), auto_save=False)
+        if "skin_head_size" in patch:
+            try:
+                sz = max(50, min(110, int(patch["skin_head_size"])))
+                self._settings.set("skin_head_size", sz, auto_save=False)
+            except (TypeError, ValueError):
+                pass
         self._settings.save()
         return {"ok": True, "state": self._build_state_dict()}
 

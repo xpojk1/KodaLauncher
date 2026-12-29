@@ -10,6 +10,8 @@ from app.core.profile_manager import get_app_data_dir
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
+    "profile_source": "minecraft",  # "koda" | "minecraft"
+    "last_mc_profile_id": "",
     "last_version": "26.4",
     "username": "KodaPlayer",
     "max_memory_mb": 4096,

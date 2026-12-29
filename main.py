@@ -10,6 +10,8 @@ from app.services.auth_service import AuthError, AuthService
 from app.services.launch_service import LaunchError, prepare_and_build_command
 from app.services.launcher_settings import LauncherSettings
 from app.ui.home_view import render_home_view
+from app.services.external_launch_service import prepare_external_command
+from app.services.minecraft_import_service import ExternalProfile, scan_minecraft_dir
 from app.ui.settings_view import render_settings_view
 
 
@@ -38,6 +40,7 @@ class KodaLauncher(ctk.CTk):
         self.launcher_settings = LauncherSettings()
         self.auth_service = AuthService()
         self.runtime_root = get_app_data_dir() / "runtime"
+        self.mc_scan = scan_minecraft_dir()
         self.launch_state = {
             "busy": False,
             "running": False,
@@ -743,7 +746,7 @@ class KodaLauncher(ctk.CTk):
         )
 
     def show_settings(self):
-        """Muestra la vista de Configuraci?n (Java y cuenta Microsoft)."""
+        """Muestra la vista de Configuración (Java y cuenta Microsoft)."""
         self._home_widgets = None
         self.clear_content()
         self.set_active_button(2)
@@ -779,7 +782,7 @@ class KodaLauncher(ctk.CTk):
             )
         jlbl = w.get("java_label")
         if jlbl and jlbl.winfo_exists() and java_info is not None:
-            jlbl.configure(text=java_info or "Java: selecci?n autom?tica al iniciar")
+            jlbl.configure(text=java_info or "Java: selección automática al iniciar")
 
     def _sync_launch_buttons(self):
         w = self._home_widgets
@@ -799,14 +802,14 @@ class KodaLauncher(ctk.CTk):
         elif st["running"]:
             play_btn.configure(
                 state="normal",
-                text="?  Detener juego",
+                text="Detener juego",
                 fg_color=("#c0392b", "#a93226"),
                 hover_color=("#a93226", "#922b21"),
             )
         else:
             play_btn.configure(
                 state="normal",
-                text="?  Jugar",
+                text="Jugar",
                 fg_color=("#27ae60", "#219653"),
                 hover_color=("#229954", "#1e8449"),
             )
@@ -834,7 +837,7 @@ class KodaLauncher(ctk.CTk):
             w["log_box"].configure(state="disabled")
         self._sync_launch_buttons()
         self._set_launch_status(f"Preparando Minecraft {version_id}...", java_info="Java: detectando...")
-        self._append_launch_log(f"[Koda] Preparando versi?n {version_id} ({max_memory_mb} MB RAM)...")
+        self._append_launch_log(f"[Koda] Preparando versión {version_id} ({max_memory_mb} MB RAM)...")
 
         def worker():
             t0 = time.time()
@@ -845,7 +848,7 @@ class KodaLauncher(ctk.CTk):
                     try:
                         valid_acc = self.auth_service.ensure_valid_session(active_acc.uuid)
                         auth_kwargs = self.auth_service.to_launch_kwargs(valid_acc)
-                        self.after(0, lambda u=valid_acc.username: self._append_launch_log(f"[Koda] Sesi?n Microsoft verificada: {u}"))
+                        self.after(0, lambda u=valid_acc.username: self._append_launch_log(f"[Koda] Sesión Microsoft verificada: {u}"))
                     except AuthError as ae:
                         self.after(0, lambda e=ae: self._append_launch_log(f"[Koda] Aviso auth Microsoft: {e}. Usando modo prueba local."))
 
@@ -896,7 +899,7 @@ class KodaLauncher(ctk.CTk):
         st["log_path"] = log_path
         st["log_offset"] = 0
         self._sync_launch_buttons()
-        self._set_launch_status(f"Minecraft {version_id} en ejecuci?n (PID {proc.pid})")
+        self._set_launch_status(f"Minecraft {version_id} en ejecución (PID {proc.pid})")
         self._append_launch_log(f"[Koda] Proceso iniciado (PID {proc.pid}). Esperando salida del juego...")
         self._schedule_process_poll()
 
@@ -949,11 +952,11 @@ class KodaLauncher(ctk.CTk):
         st["proc"] = None
         self._sync_launch_buttons()
         if rc == 0:
-            self._set_launch_status(f"Minecraft {st['active_version']} se cerr? normalmente (c?digo 0).")
-            self._append_launch_log("[Koda] Proceso finalizado (c?digo 0).")
+            self._set_launch_status(f"Minecraft {st['active_version']} se cerró normalmente (código 0).")
+            self._append_launch_log("[Koda] Proceso finalizado (código 0).")
         else:
-            self._set_launch_status(f"Minecraft {st['active_version']} sali? con c?digo {rc}.", error=True)
-            self._append_launch_log(f"[Koda] Proceso finalizado con c?digo {rc}.")
+            self._set_launch_status(f"Minecraft {st['active_version']} salió con código {rc}.", error=True)
+            self._append_launch_log(f"[Koda] Proceso finalizado con código {rc}.")
 
     def stop_minecraft(self):
         proc = self.launch_state.get("proc")
@@ -976,6 +979,118 @@ class KodaLauncher(ctk.CTk):
         target.mkdir(parents=True, exist_ok=True)
         if os.name == "nt":
             os.startfile(str(target))
+
+    def refresh_minecraft_scan(self):
+        self.mc_scan = scan_minecraft_dir()
+        return self.mc_scan
+
+    def start_external_launch(
+        self,
+        *,
+        profile: ExternalProfile,
+        username: str,
+        max_memory_mb: int,
+        resolution: tuple[int, int] | None,
+    ):
+        st = self.launch_state
+        if st["busy"] or st["running"]:
+            return
+        if profile.status in ("missing_version", "missing_parent"):
+            self._on_launch_failed(profile.notes)
+            return
+        if profile.status == "dynamic":
+            # Resolver latest-release / latest-snapshot vía catálogo Mojang y lanzar sobre .minecraft
+            def resolve_and_go():
+                import json, urllib.request
+                try:
+                    req = urllib.request.Request(
+                        "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json",
+                        headers={"User-Agent": "KodaLauncher/0.1.0"},
+                    )
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    latest = data.get("latest", {})
+                    key = "snapshot" if profile.profile_type == "latest-snapshot" or profile.version_id == "latest-snapshot" else "release"
+                    vid = latest.get(key)
+                    if not vid:
+                        raise RuntimeError(f"No se encontró latest.{key} en el manifiesto de Mojang.")
+                    self.after(0, lambda v=vid: self.start_minecraft_launch(
+                        version_id=v,
+                        username=username,
+                        max_memory_mb=max_memory_mb,
+                        resolution=resolution,
+                        game_dir=profile.game_dir,
+                    ))
+                except Exception as exc:
+                    msg = str(exc)
+                    self.after(0, lambda m=msg: self._on_launch_failed(f"No se pudo resolver {profile.name}: {m}"))
+            threading.Thread(target=resolve_and_go, daemon=True).start()
+            return
+
+        st["busy"] = True
+        st["active_version"] = profile.version_id
+        st["game_dir"] = profile.game_dir
+        st["log_lines"] = []
+        w = self._home_widgets
+        if w and w.get("log_box") and w["log_box"].winfo_exists():
+            w["log_box"].configure(state="normal")
+            w["log_box"].delete("1.0", "end")
+            w["log_box"].configure(state="disabled")
+        self._sync_launch_buttons()
+        self._set_launch_status(f"Preparando {profile.name} ({profile.version_id})...", java_info="Java: detectando...")
+        self._append_launch_log(f"[Koda] Perfil .minecraft: {profile.name} | versión={profile.version_id} | {max_memory_mb} MB RAM")
+
+        def worker():
+            t0 = time.time()
+            try:
+                auth_kwargs = {"username": username or "KodaPlayer"}
+                active_acc = self.auth_service.get_active_account()
+                if active_acc is not None:
+                    try:
+                        valid_acc = self.auth_service.ensure_valid_session(active_acc.uuid)
+                        auth_kwargs = self.auth_service.to_launch_kwargs(valid_acc)
+                        self.after(0, lambda u=valid_acc.username: self._append_launch_log(f"[Koda] Sesión Microsoft verificada: {u}"))
+                    except AuthError as ae:
+                        self.after(0, lambda e=ae: self._append_launch_log(f"[Koda] Aviso auth Microsoft: {e}. Usando modo prueba local."))
+
+                plan = prepare_external_command(
+                    profile,
+                    self.mc_scan.mc_dir,
+                    runtime_root=self.runtime_root,
+                    max_memory_mb=max_memory_mb,
+                    resolution=resolution,
+                    **auth_kwargs,
+                )
+                dt = time.time() - t0
+                comp = f" ({plan.java_runtime.component})" if plan.java_runtime.component else ""
+                bits = "64-bit" if plan.java_runtime.is_64bit else "32-bit"
+                jinfo = f"Java {plan.java_runtime.major} ({plan.java_runtime.version_str}) [{bits}]{comp}"
+                self.after(0, lambda: self._set_launch_status(f"Iniciando {profile.name}...", java_info=jinfo))
+                self.after(0, lambda: self._append_launch_log(
+                    f"[Koda] Listo en {dt:.1f}s | {jinfo} | CP={plan.classpath_count} | Nativos={plan.extracted_natives}"
+                ))
+                self.after(0, lambda: self._append_launch_log(f"[Koda] game_dir: {plan.game_dir}"))
+
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                safe_ver = profile.version_id.replace("/", "_")
+                log_path = self.runtime_root / "logs" / f"ext_{safe_ver}_{stamp}.log"
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(log_path, "w", encoding="utf-8", errors="replace") as lf:
+                    proc = subprocess.Popen(
+                        plan.command,
+                        cwd=str(plan.game_dir),
+                        env=plan.env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=lf,
+                        stderr=subprocess.STDOUT,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                self.after(0, lambda p=proc, gd=plan.game_dir, lp=log_path: self._on_launch_started(profile.name, p, gd, lp))
+            except (LaunchError, Exception) as exc:
+                msg = str(exc)
+                self.after(0, lambda m=msg: self._on_launch_failed(m))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_close(self):
         if self._poll_job:

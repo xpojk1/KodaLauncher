@@ -1,4 +1,4 @@
-﻿"""Vista de Configuración: runtimes Java detectados y estado de cuenta Microsoft."""
+﻿"""Vista de Configuración: cuentas Microsoft, enlace .minecraft y runtimes Java."""
 
 from __future__ import annotations
 
@@ -16,50 +16,44 @@ def render_settings_view(app) -> None:
     for r in range(6):
         cf.grid_rowconfigure(r, weight=0)
     cf.grid_columnconfigure(0, weight=1)
-    cf.grid_rowconfigure(2, weight=1)
+    cf.grid_rowconfigure(3, weight=1)
 
     header = ctk.CTkFrame(cf, fg_color="transparent")
-    header.grid(row=0, column=0, sticky="ew", pady=(0, 16))
+    header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
     ctk.CTkLabel(header, text="Configuración", font=ctk.CTkFont(size=30, weight="bold")).grid(
         row=0, column=0, sticky="w"
     )
     ctk.CTkLabel(
         header,
-        text="Cuentas Microsoft y runtimes Java detectados",
+        text="Cuentas Microsoft, enlace .minecraft y runtimes Java detectados",
         font=ctk.CTkFont(size=14),
         text_color=("gray40", "gray60"),
     ).grid(row=1, column=0, sticky="w")
 
     # Tarjeta de autenticación Microsoft
     auth_card = ctk.CTkFrame(cf, corner_radius=14)
-    auth_card.grid(row=1, column=0, sticky="ew", pady=(0, 16))
+    auth_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
     auth_card.grid_columnconfigure(0, weight=1)
 
     ctk.CTkLabel(
         auth_card,
         text="Autenticación Microsoft (OAuth 2.0 Device Code)",
         font=ctk.CTkFont(size=15, weight="bold"),
-    ).grid(row=0, column=0, padx=20, pady=(16, 4), sticky="w")
+    ).grid(row=0, column=0, padx=20, pady=(14, 4), sticky="w")
 
     ctk.CTkLabel(
         auth_card,
         text=f"Client ID: {app.auth_service.client_id}  |  Archivo local: {app.auth_service.accounts_path}",
         font=ctk.CTkFont(size=11),
         text_color=("gray40", "gray60"),
-    ).grid(row=1, column=0, padx=20, pady=(0, 10), sticky="w")
+    ).grid(row=1, column=0, padx=20, pady=(0, 8), sticky="w")
 
     accounts_frame = ctk.CTkFrame(auth_card, fg_color="transparent")
-    accounts_frame.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 10))
+    accounts_frame.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 8))
     accounts_frame.grid_columnconfigure(0, weight=1)
 
-    auth_status = ctk.CTkLabel(
-        auth_card,
-        text="",
-        font=ctk.CTkFont(size=12),
-        wraplength=760,
-        justify="left",
-    )
-    auth_status.grid(row=4, column=0, padx=20, pady=(0, 14), sticky="w")
+    auth_status = ctk.CTkLabel(auth_card, text="", font=ctk.CTkFont(size=12), wraplength=760, justify="left")
+    auth_status.grid(row=4, column=0, padx=20, pady=(0, 12), sticky="w")
 
     def rebuild_accounts() -> None:
         for w in accounts_frame.winfo_children():
@@ -82,11 +76,9 @@ def render_settings_view(app) -> None:
             row.grid(row=idx, column=0, sticky="ew", pady=3)
             row.grid_columnconfigure(0, weight=1)
             tag = " (Activa)" if is_act else ""
-            ctk.CTkLabel(
-                row,
-                text=f"{acc.username}{tag}  —  {acc.uuid}",
-                font=ctk.CTkFont(size=12),
-            ).grid(row=0, column=0, padx=12, pady=8, sticky="w")
+            ctk.CTkLabel(row, text=f"{acc.username}{tag}  —  {acc.uuid}", font=ctk.CTkFont(size=12)).grid(
+                row=0, column=0, padx=12, pady=8, sticky="w"
+            )
             if not is_act:
                 ctk.CTkButton(
                     row,
@@ -160,6 +152,7 @@ def render_settings_view(app) -> None:
                     on_code=on_code,
                     should_cancel=lambda: cancel_flag["cancelled"],
                 )
+
                 def ok() -> None:
                     if dlg.winfo_exists():
                         dlg.destroy()
@@ -169,14 +162,17 @@ def render_settings_view(app) -> None:
                             text_color=("#27ae60", "#2ecc71"),
                         )
                     rebuild_accounts()
+
                 app.after(0, ok)
             except AuthError as exc:
                 err_txt = str(exc)
+
                 def fail() -> None:
                     if dlg.winfo_exists():
                         dlg.destroy()
                     if auth_status.winfo_exists():
                         auth_status.configure(text=err_txt, text_color=("#c0392b", "#e74c3c"))
+
                 app.after(0, fail)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -185,28 +181,78 @@ def render_settings_view(app) -> None:
         auth_card,
         text="Iniciar sesión Microsoft (Device Code)",
         width=260,
-        height=36,
+        height=34,
         command=start_ms_login,
-    ).grid(row=3, column=0, padx=20, pady=(0, 8), sticky="w")
+    ).grid(row=3, column=0, padx=20, pady=(0, 6), sticky="w")
+
+    # Tarjeta de enlace .minecraft (solo lectura)
+    mc_card = ctk.CTkFrame(cf, corner_radius=14)
+    mc_card.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+    mc_card.grid_columnconfigure(0, weight=1)
+
+    scan = app.mc_scan
+    ctk.CTkLabel(
+        mc_card,
+        text="Carpeta .minecraft detectada (solo lectura)",
+        font=ctk.CTkFont(size=15, weight="bold"),
+    ).grid(row=0, column=0, padx=20, pady=(14, 4), sticky="w")
+
+    if scan and scan.exists:
+        refs = ", ".join(scan.reference_usernames) if scan.reference_usernames else "ninguna"
+        ready_cnt = sum(1 for p in scan.profiles if p.status in ("ready_modded", "ready_vanilla"))
+        desc = (
+            f"Ruta: {scan.mc_dir}\n"
+            f"Perfiles: {len(scan.profiles)} ({ready_cnt} listos para lanzar)  |  "
+            f"Mundos: {scan.saves_count}  |  Mods .jar: {scan.mods_count}\n"
+            f"Usuario detectado (solo referencia, sin importar tokens cifrados): {refs}"
+        )
+    else:
+        desc = "No se encontró ninguna instalación estándar de .minecraft."
+
+    ctk.CTkLabel(
+        mc_card,
+        text=desc,
+        font=ctk.CTkFont(size=12),
+        text_color=("gray35", "gray70"),
+        justify="left",
+    ).grid(row=1, column=0, padx=20, pady=(0, 12), sticky="w")
+
+    mc_btns = ctk.CTkFrame(mc_card, fg_color="transparent")
+    mc_btns.grid(row=0, column=1, rowspan=2, padx=20, pady=12, sticky="e")
+    ctk.CTkButton(
+        mc_btns,
+        text="Re-escanear",
+        width=110,
+        height=30,
+        command=lambda: (app.refresh_minecraft_scan(), app.show_settings()),
+    ).grid(row=0, column=0, pady=(0, 6))
+    ctk.CTkButton(
+        mc_btns,
+        text="Abrir carpeta",
+        width=110,
+        height=30,
+        fg_color=("gray80", "gray22"),
+        hover_color=("gray70", "gray30"),
+        text_color=("gray10", "gray90"),
+        command=lambda: app.open_game_dir(scan.mc_dir if scan else None),
+    ).grid(row=1, column=0)
 
     # Tarjeta de runtimes Java
     java_card = ctk.CTkFrame(cf, corner_radius=14)
-    java_card.grid(row=2, column=0, sticky="nsew")
+    java_card.grid(row=3, column=0, sticky="nsew")
     java_card.grid_columnconfigure(0, weight=1)
     java_card.grid_rowconfigure(1, weight=1)
 
     j_hdr = ctk.CTkFrame(java_card, fg_color="transparent")
-    j_hdr.grid(row=0, column=0, sticky="ew", padx=20, pady=(14, 6))
+    j_hdr.grid(row=0, column=0, sticky="ew", padx=20, pady=(12, 6))
     j_hdr.grid_columnconfigure(0, weight=1)
 
-    ctk.CTkLabel(
-        j_hdr,
-        text="Runtimes Java detectados",
-        font=ctk.CTkFont(size=15, weight="bold"),
-    ).grid(row=0, column=0, sticky="w")
+    ctk.CTkLabel(j_hdr, text="Runtimes Java detectados", font=ctk.CTkFont(size=15, weight="bold")).grid(
+        row=0, column=0, sticky="w"
+    )
 
     java_box = ctk.CTkTextbox(java_card, font=ctk.CTkFont(family="Consolas", size=11), state="disabled")
-    java_box.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 16))
+    java_box.grid(row=1, column=0, sticky="nsew", padx=18, pady=(0, 14))
 
     scan_btn = ctk.CTkButton(j_hdr, text="Volver a escanear", width=130, height=28)
     scan_btn.grid(row=0, column=1, sticky="e")

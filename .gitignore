@@ -32,3 +32,9 @@ data/accounts.json
 
 # Preferencias locales de UI
 data/launcher_config.json
+# Artefactos de compilación (.exe)
+build/
+dist/
+*.spec
+KodaLauncher.exe
+accounts.json

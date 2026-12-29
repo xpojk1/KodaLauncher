@@ -3825,6 +3825,163 @@ function _kwScheduleBackupNoticeClear(ms = 7000) {
 let _kwBkpReqSeq = 0;
 let _kwBkpLastKey = "";
 
+let _kwOpPending = false;
+let _kwFocusBusy = false;
+let _kwLastFocusCheck = 0;
+
+function _kwRestoreDialog({ zipName, folderName, sizeStr, exists }) {
+  return new Promise((resolve) => {
+    let modal = document.getElementById("kw-restore-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "kw-restore-modal";
+      modal.className = "modal-backdrop hidden";
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      document.body.appendChild(modal);
+    }
+    const sizeTxt = sizeStr ? ` (${escapeHtml(sizeStr)})` : "";
+    const title = exists ? "El mundo ya existe" : "Restaurar respaldo";
+    const msg = exists
+      ? `Ya existe la carpeta <strong>saves/${escapeHtml(folderName)}/</strong>. &iquest;C&oacute;mo deseas restaurar <strong>${escapeHtml(zipName)}</strong>${sizeTxt}?`
+      : `Se extraer&aacute; <strong>${escapeHtml(zipName)}</strong>${sizeTxt} dentro de <strong>saves/${escapeHtml(folderName)}/</strong>.`;
+
+    modal.innerHTML = `
+      <div class="kw-modal-card">
+        <h3 class="kw-modal-title">${title}</h3>
+        <p class="kw-modal-msg">${msg}</p>
+        <div class="kw-modal-actions">
+          <button type="button" class="btn-ghost-sm" data-act="cancel">Cancelar</button>
+          ${
+            exists
+              ? `<button type="button" class="kw-btn-danger-xs" data-act="overwrite" style="padding:7px 12px;font-size:12.5px">Reemplazar actual</button>
+                 <button type="button" class="btn-primary-sm" data-act="copy">Restaurar como copia</button>`
+              : `<button type="button" class="btn-primary-sm" data-act="restore">Restaurar</button>`
+          }
+        </div>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+
+    const cleanup = (val) => {
+      modal.classList.add("hidden");
+      document.removeEventListener("keydown", onKey);
+      modal.onclick = null;
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") cleanup(null);
+    };
+    document.addEventListener("keydown", onKey);
+    modal.onclick = (e) => {
+      if (e.target === modal) cleanup(null);
+    };
+    modal.querySelectorAll("[data-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.act;
+        cleanup(act === "cancel" ? null : act);
+      });
+    });
+  });
+}
+
+function _kwShowTempError(errorText, worldFolder = "", keepNotice = true) {
+  _kwClearBackupNotice();
+  _kwState.backupInfo = {
+    status: "error",
+    op: "backup",
+    keepNotice,
+    source: _kwState.source,
+    profile_id: _kwState.profileId,
+    world_folder: worldFolder,
+    error: errorText,
+  };
+  _kwRenderBackupUI();
+  _kwScheduleBackupNoticeClear(6000);
+}
+
+async function _kwPromptRestoreBackup(zipName) {
+  if (!zipName || _kwOpPending) return;
+  if (_kwState.backupInfo && _kwState.backupInfo.status === "running") return;
+  if (!state.api || typeof state.api.inspect_world_backup !== "function") return;
+
+  _kwOpPending = true;
+  _kwRenderBackupUI();
+  let insp = null;
+  try {
+    insp = await state.api.inspect_world_backup(_kwState.source, _kwState.profileId, zipName);
+  } catch (_err) {
+    _kwOpPending = false;
+    _kwShowTempError("No se pudo inspeccionar el respaldo .zip.", "", true);
+    return;
+  }
+  _kwOpPending = false;
+  _kwRenderBackupUI();
+
+  if (!insp || !insp.ok) {
+    _kwShowTempError((insp && insp.error) || "Respaldo no v\u00e1lido.", "", true);
+    if (insp && insp.not_found) _kwLoadAllBackups();
+    return;
+  }
+
+  const choice = await _kwRestoreDialog({
+    zipName: insp.zip_name || zipName,
+    folderName: insp.suggested_folder || "Mundo restaurado",
+    sizeStr: insp.total_str || "",
+    exists: Boolean(insp.exists),
+  });
+  if (!choice) return;
+
+  _kwOpPending = true;
+  _kwClearBackupNotice();
+  _kwRenderBackupUI();
+  try {
+    const res = await state.api.start_world_restore(_kwState.source, _kwState.profileId, zipName, choice);
+    _kwOpPending = false;
+    if (!res || !res.ok) {
+      _kwShowTempError((res && res.error) || "No se pudo iniciar la restauraci\u00f3n.", "", true);
+      if (res && res.not_found) _kwLoadAllBackups();
+      return;
+    }
+    _kwState.backupInfo = res.state || {
+      status: "running",
+      op: "restore",
+      source: _kwState.source,
+      profile_id: _kwState.profileId,
+      world_folder: insp.suggested_folder,
+      zip_name: zipName,
+      percent: 0,
+    };
+    _kwRenderBackupUI();
+    _kwStartBackupPolling();
+  } catch (_err) {
+    _kwOpPending = false;
+    _kwShowTempError("Error iniciando la restauraci\u00f3n.", "", true);
+  }
+}
+
+async function _kwPromptDeleteBackup(zipName) {
+  if (!zipName || _kwOpPending) return;
+  if (!state.api || typeof state.api.delete_world_backup !== "function") return;
+  const ok = await _kwConfirmDialog({
+    title: "Eliminar respaldo",
+    message: `\u00bfEliminar permanentemente ${zipName} de backups/? Esta acci\u00f3n no se puede deshacer.`,
+    confirmText: "Eliminar",
+  });
+  if (!ok) return;
+
+  const res = await state.api.delete_world_backup(_kwState.source, _kwState.profileId, zipName);
+  if (!res || !res.ok) {
+    _kwShowTempError((res && res.error) || "No se pudo eliminar el respaldo.", "", true);
+    if (res && res.not_found) _kwLoadAllBackups();
+    return;
+  }
+  if (typeof _kwLoadAllBackups === "function") await _kwLoadAllBackups();
+  if (_kwState.selectedWorld && typeof _kwSelectWorld === "function") {
+    _kwSelectWorld(_kwState.selectedWorld, true);
+  }
+}
+
 function _kwRenderBackupsTabStatus() {
   const runBtn = document.getElementById("kw-backups-run-btn");
   const sel = document.getElementById("kw-backup-world-select");
@@ -3832,9 +3989,17 @@ function _kwRenderBackupsTabStatus() {
   const worlds = (_kwState.data && _kwState.data.worlds) || [];
   const b = _kwState.backupInfo;
   const isRunning = Boolean(b && b.status === "running");
+  const isRestore = Boolean(b && b.op === "restore");
+  const lockUI = isRunning || _kwOpPending;
 
-  if (runBtn) runBtn.disabled = !worlds.length || isRunning;
-  if (sel) sel.disabled = !worlds.length || isRunning;
+  if (runBtn) {
+    runBtn.disabled = !worlds.length || lockUI;
+    runBtn.textContent = isRunning && !isRestore ? "Respaldando..." : "Respaldar ahora";
+  }
+  if (sel) sel.disabled = !worlds.length || lockUI;
+  document.querySelectorAll(".kw-bkp-act-restore, .kw-bkp-act-del").forEach((btn) => {
+    btn.disabled = lockUI;
+  });
   if (!slot) return;
 
   if (!b) {
@@ -3842,18 +4007,29 @@ function _kwRenderBackupsTabStatus() {
     return;
   }
   if (b.status === "running") {
-    const label = b.message || b.stage || `Respaldando ${b.world_folder || "mundo"}...`;
-    slot.innerHTML = `<div class="kw-backup-msg" style="padding:9px 12px;border-radius:10px;background:rgba(124,92,255,0.12);border:1px solid rgba(124,92,255,0.35)"><span>${escapeHtml(label)}</span><button id="kw-allbkp-cancel-btn" class="btn-ghost-xs" type="button">Cancelar</button></div>`;
+    const verb = isRestore ? "Restaurando" : "Respaldando";
+    const targetLbl = b.world_name || b.world_folder || "mundo";
+    slot.innerHTML = `
+      <div style="padding:10px 12px;border-radius:10px;background:rgba(124,92,255,0.12);border:1px solid rgba(124,92,255,0.35)">
+        <div class="kw-backup-msg">
+          <span>${verb} <strong>${escapeHtml(targetLbl)}</strong> (${escapeHtml(b.done_str || "0 B")} / ${escapeHtml(b.total_str || "0 B")}) &middot; ${b.percent || 0}%</span>
+          <button id="kw-allbkp-cancel-btn" class="btn-ghost-xs" type="button">Cancelar</button>
+        </div>
+        <div class="kw-progress-bar"><div class="kw-progress-fill" style="width:${b.percent || 0}%"></div></div>
+      </div>`;
     const cb = slot.querySelector("#kw-allbkp-cancel-btn");
     if (cb) cb.addEventListener("click", () => state.api.cancel_world_backup());
   } else if (b.status === "done") {
-    slot.innerHTML = `<div class="kw-backup-ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0"><span>Respaldo guardado: ${escapeHtml(b.zip_name || "")} (${escapeHtml(b.zip_size_str || "")})</span><button id="kw-allbkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+    const msg = isRestore
+      ? `Mundo restaurado: ${escapeHtml(b.world_folder || "")} (desde ${escapeHtml(b.zip_name || "")})`
+      : `Respaldo guardado: ${escapeHtml(b.zip_name || "")} (${escapeHtml(b.zip_size_str || "")})`;
+    slot.innerHTML = `<div class="kw-backup-ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0"><span>${msg}</span><button id="kw-allbkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
     const db = slot.querySelector("#kw-allbkp-dismiss-btn");
-    if (db) db.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); _kwRenderBackupsTabStatus(); });
+    if (db) db.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); });
   } else if (b.status === "error" || b.status === "cancelled") {
-    slot.innerHTML = `<div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0"><span>${escapeHtml(b.error || "No se pudo completar el respaldo.")}</span><button id="kw-allbkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+    slot.innerHTML = `<div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0"><span>${escapeHtml(b.error || "No se pudo completar la operaci\u00f3n.")}</span><button id="kw-allbkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
     const db = slot.querySelector("#kw-allbkp-dismiss-btn");
-    if (db) db.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); _kwRenderBackupsTabStatus(); });
+    if (db) db.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); });
   } else {
     slot.innerHTML = "";
   }
@@ -3900,20 +4076,39 @@ async function _kwLoadAllBackups() {
     listEl.innerHTML = `<div class="kw-empty-list">No hay respaldos .zip en <code>backups/</code> todav&iacute;a. Selecciona un mundo arriba y pulsa <strong>Respaldar ahora</strong>.</div>`;
     return;
   }
+  const b = _kwState.backupInfo;
+  const lockUI = Boolean((b && b.status === "running") || _kwOpPending);
   listEl.innerHTML = items
     .map(
       (it) => `
       <div class="kw-backups-row">
-        <div class="kw-dp-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
-        <div class="kw-backups-meta">${escapeHtml(it.created_str || "—")} &middot; ${escapeHtml(it.size_str || "0 B")}</div>
+        <div class="kw-backups-row-main">
+          <div class="kw-dp-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+        </div>
+        <div class="kw-backups-row-right">
+          <div class="kw-backups-meta">${escapeHtml(it.created_str || "\u2014")} &middot; ${escapeHtml(it.size_str || "0 B")}</div>
+          <div class="kw-backups-btns">
+            <button type="button" class="kw-btn-accent-xs kw-bkp-act-restore" data-zip="${escapeHtml(it.name)}" ${lockUI ? "disabled" : ""}>Restaurar</button>
+            <button type="button" class="kw-btn-danger-xs kw-bkp-act-del" data-zip="${escapeHtml(it.name)}" ${lockUI ? "disabled" : ""}>Eliminar</button>
+          </div>
+        </div>
       </div>`
     )
     .join("");
+
+  listEl.querySelectorAll(".kw-bkp-act-restore").forEach((btn) => {
+    btn.addEventListener("click", () => _kwPromptRestoreBackup(btn.dataset.zip || ""));
+  });
+  listEl.querySelectorAll(".kw-bkp-act-del").forEach((btn) => {
+    btn.addEventListener("click", () => _kwPromptDeleteBackup(btn.dataset.zip || ""));
+  });
 }
 
 function _kwRenderBackupUI() {
   const b = _kwState.backupInfo;
   const isRunning = Boolean(b && b.status === "running");
+  const isRestore = Boolean(b && b.op === "restore");
+  const lockUI = isRunning || _kwOpPending;
   const matchesSelected = Boolean(
     b &&
     b.world_folder === _kwState.selectedWorld &&
@@ -3921,26 +4116,37 @@ function _kwRenderBackupUI() {
     (b.profile_id || "") === (_kwState.profileId || "")
   );
 
-  // Banner global si hay backup en curso de otro mundo o fuera de la subpestana Mundos
   const banner = document.getElementById("kw-global-backup-banner");
   if (banner) {
-    if (isRunning && (!matchesSelected || _kwState.tab !== "worlds")) {
+    const showGlobalErr = Boolean(b && b.status === "error" && b.keepNotice && _kwState.tab !== "backups");
+    if (isRunning && ((!matchesSelected && _kwState.tab !== "backups") || (_kwState.tab !== "worlds" && _kwState.tab !== "backups"))) {
+      const verb = isRestore ? "Restaurando" : "Respaldando";
       banner.classList.remove("hidden");
       banner.innerHTML = `
         <div class="kw-backup-msg">
-          <span>Respaldando <strong>${escapeHtml(b.world_name || b.world_folder)}</strong> (${escapeHtml(b.done_str || "0 B")} / ${escapeHtml(b.total_str || "0 B")}) &middot; ${b.percent || 0}%</span>
+          <span>${verb} <strong>${escapeHtml(b.world_name || b.world_folder)}</strong> (${escapeHtml(b.done_str || "0 B")} / ${escapeHtml(b.total_str || "0 B")}) &middot; ${b.percent || 0}%</span>
           <button id="kw-g-bkp-cancel" class="btn-ghost-xs" type="button">Cancelar</button>
         </div>
         <div class="kw-progress-bar"><div class="kw-progress-fill" style="width:${b.percent || 0}%"></div></div>
       `;
       const cb = banner.querySelector("#kw-g-bkp-cancel");
       if (cb) cb.addEventListener("click", () => state.api.cancel_world_backup());
+    } else if (showGlobalErr) {
+      banner.classList.remove("hidden");
+      banner.innerHTML = `
+        <div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:0">
+          <span>${escapeHtml(b.error || "La lista se actualiz\u00f3.")}</span>
+          <button id="kw-g-bkp-dismiss" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button>
+        </div>`;
+      const gb = banner.querySelector("#kw-g-bkp-dismiss");
+      if (gb) gb.addEventListener("click", () => { _kwClearBackupNotice(); _kwRenderBackupUI(); });
     } else {
       banner.classList.add("hidden");
     }
   }
 
-  // Slot dentro del panel derecho del mundo
+  if (typeof _kwRenderBackupsTabStatus === "function") _kwRenderBackupsTabStatus();
+
   const slot = document.getElementById("kw-backup-slot");
   const res = _kwState.selectedDetail;
   if (!slot || !res) return;
@@ -3949,7 +4155,14 @@ function _kwRenderBackupUI() {
   const listHtml = bkpItems.length
     ? `<div class="kw-backup-list">${bkpItems
         .map(
-          (it) => `<div class="kw-backup-item"><span class="kw-backup-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span><span style="white-space:nowrap">${escapeHtml(it.size_str)}</span></div>`
+          (it) => `<div class="kw-backup-item">
+            <span class="kw-backup-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+            <div class="kw-backup-item-right">
+              <span class="kw-backup-item-size">${escapeHtml(it.size_str)}</span>
+              <button type="button" class="kw-btn-accent-xs kw-bkp-act-restore" data-zip="${escapeHtml(it.name)}" ${lockUI ? "disabled" : ""} title="Restaurar respaldo">Restaurar</button>
+              <button type="button" class="kw-btn-danger-xs kw-bkp-x kw-bkp-act-del" data-zip="${escapeHtml(it.name)}" ${lockUI ? "disabled" : ""} title="Eliminar respaldo">&times;</button>
+            </div>
+          </div>`
         )
         .join("")}</div>`
     : `<div style="font-size:11.5px;color:var(--text-dim,#9aa0b4)">Sin respaldos .zip para este mundo todav&iacute;a.</div>`;
@@ -3964,9 +4177,12 @@ function _kwRenderBackupUI() {
       </div>
     `;
   } else if (matchesSelected && b.status === "done") {
-    statusHtml = `<div class="kw-backup-ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>Respaldo guardado: ${escapeHtml(b.zip_name || "")} (${escapeHtml(b.zip_size_str || "")})</span><button id="kw-bkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+    const doneMsg = isRestore
+      ? `Mundo restaurado: ${escapeHtml(b.world_folder || "")}`
+      : `Respaldo guardado: ${escapeHtml(b.zip_name || "")} (${escapeHtml(b.zip_size_str || "")})`;
+    statusHtml = `<div class="kw-backup-ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${doneMsg}</span><button id="kw-bkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
   } else if (matchesSelected && (b.status === "error" || b.status === "cancelled")) {
-    statusHtml = `<div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${escapeHtml(b.error || "No se pudo completar el respaldo.")}</span><button id="kw-bkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+    statusHtml = `<div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${escapeHtml(b.error || "No se pudo completar la operaci\u00f3n.")}</span><button id="kw-bkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
   }
 
   slot.innerHTML = `
@@ -3974,7 +4190,7 @@ function _kwRenderBackupUI() {
       <div class="kw-stat-label">Respaldos (${res.backups_count || 0})</div>
       <div style="display:flex;gap:6px">
         <button id="kw-bkp-open-btn" class="btn-ghost-xs kw-open-btn" type="button">${_kwFolderSvg(12)}<span>backups/</span></button>
-        <button id="kw-bkp-start-btn" class="btn-primary-sm kw-open-btn" type="button" ${isRunning ? "disabled" : ""}>${_kwArchiveSvg(13)}<span>${isRunning && matchesSelected ? "Respaldando..." : "Respaldar (.zip)"}</span></button>
+        <button id="kw-bkp-start-btn" class="btn-primary-sm kw-open-btn" type="button" ${lockUI ? "disabled" : ""}>${_kwArchiveSvg(13)}<span>${isRunning && matchesSelected ? (isRestore ? "Restaurando..." : "Respaldando...") : "Respaldar (.zip)"}</span></button>
       </div>
     </div>
     ${statusHtml}
@@ -3984,7 +4200,7 @@ function _kwRenderBackupUI() {
   const ob = slot.querySelector("#kw-bkp-open-btn");
   if (ob) ob.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "backups", ""));
   const sb = slot.querySelector("#kw-bkp-start-btn");
-  if (sb && !isRunning) sb.addEventListener("click", () => _kwStartBackup(res.folder));
+  if (sb && !lockUI) sb.addEventListener("click", () => _kwStartBackup(res.folder));
   const cb = slot.querySelector("#kw-bkp-cancel-btn");
   if (cb) cb.addEventListener("click", () => state.api.cancel_world_backup());
   const db = slot.querySelector("#kw-bkp-dismiss-btn");
@@ -3994,7 +4210,12 @@ function _kwRenderBackupUI() {
       _kwRenderBackupUI();
     });
   }
-  if (typeof _kwRenderBackupsTabStatus === "function") _kwRenderBackupsTabStatus();
+  slot.querySelectorAll(".kw-bkp-act-restore").forEach((btn) => {
+    btn.addEventListener("click", () => _kwPromptRestoreBackup(btn.dataset.zip || ""));
+  });
+  slot.querySelectorAll(".kw-bkp-act-del").forEach((btn) => {
+    btn.addEventListener("click", () => _kwPromptDeleteBackup(btn.dataset.zip || ""));
+  });
 }
 
 function _kwStartBackupPolling() {
@@ -4016,6 +4237,9 @@ function _kwStartBackupPolling() {
         }
         if (prevStatus === "running" && info.status === "done") {
           if (typeof _kwLoadAllBackups === "function") _kwLoadAllBackups();
+          if (info.op === "restore") {
+            if (typeof _kwLoadOverview === "function") _kwLoadOverview();
+          }
           if (info.world_folder === _kwState.selectedWorld) {
             _kwSelectWorld(info.world_folder, true);
           }
@@ -4026,21 +4250,45 @@ function _kwStartBackupPolling() {
 }
 
 async function _kwStartBackup(folderName) {
+  if (_kwOpPending || !folderName) return;
+  if (_kwState.backupInfo && _kwState.backupInfo.status === "running") return;
   if (!state.api || typeof state.api.start_world_backup !== "function") return;
+
+  _kwOpPending = true;
   _kwClearBackupNotice();
-  const res = await state.api.start_world_backup(_kwState.source, _kwState.profileId, folderName);
-  if (!res || !res.ok) {
-    _kwState.backupInfo = {
-      status: "error",
-      source: _kwState.source,
-      profile_id: _kwState.profileId,
-      world_folder: folderName,
-      error: (res && res.error) || "No se pudo iniciar el respaldo.",
-    };
-    _kwRenderBackupUI();
+  _kwRenderBackupUI();
+
+  let res = null;
+  try {
+    res = await state.api.start_world_backup(_kwState.source, _kwState.profileId, folderName);
+  } catch (_err) {
+    _kwOpPending = false;
+    _kwShowTempError("Error iniciando el respaldo.", folderName, true);
     return;
   }
-  _kwState.backupInfo = res.state || { status: "running", source: _kwState.source, profile_id: _kwState.profileId, world_folder: folderName, percent: 0 };
+  _kwOpPending = false;
+
+  if (!res || !res.ok) {
+    const errMsg = (res && res.error) || "No se pudo iniciar el respaldo.";
+    const missing = Boolean((res && res.not_found) || errMsg.includes("No se encontr"));
+    _kwShowTempError(
+      missing ? "La carpeta del mundo ya no existe en disco; se actualiz\u00f3 la lista." : errMsg,
+      folderName,
+      missing
+    );
+    if (missing && typeof _kwLoadOverview === "function") {
+      _kwLoadOverview();
+    }
+    return;
+  }
+  _kwState.backupInfo = res.state || {
+    status: "running",
+    op: "backup",
+    source: _kwState.source,
+    profile_id: _kwState.profileId,
+    world_folder: folderName,
+    percent: 0,
+  };
   _kwRenderBackupUI();
   _kwStartBackupPolling();
 }
@@ -4193,7 +4441,7 @@ function _kwRenderWorldDetail(res) {
 }
 
 async function _kwSelectWorld(folderName, silent = false) {
-  if (!silent && _kwState.backupInfo && _kwState.backupInfo.status !== "running" && _kwState.backupInfo.world_folder !== folderName) {
+  if (!silent && _kwState.backupInfo && _kwState.backupInfo.status !== "running" && !_kwState.backupInfo.keepNotice && _kwState.backupInfo.world_folder !== folderName) {
     _kwClearBackupNotice();
   }
   _kwState.selectedWorld = folderName;
@@ -4209,7 +4457,14 @@ async function _kwSelectWorld(folderName, silent = false) {
     const res = await state.api.get_world_detail(_kwState.source, _kwState.profileId, folderName);
     if (_kwState.selectedWorld !== folderName) return;
     if (!res || !res.ok) {
-      detailEl.innerHTML = `<div class="kw-empty-detail">${escapeHtml((res && res.error) || "No se pudo leer el mundo.")}</div>`;
+      const errMsg = (res && res.error) || "No se pudo leer el mundo.";
+      const missing = Boolean((res && res.not_found) || errMsg.includes("No se encontr"));
+      if (missing) {
+        _kwShowTempError("La carpeta del mundo ya no existe en disco; se actualiz\u00f3 la lista.", folderName, true);
+        if (typeof _kwLoadOverview === "function") _kwLoadOverview();
+        return;
+      }
+      detailEl.innerHTML = `<div class="kw-empty-detail">${escapeHtml(errMsg)}</div>`;
       return;
     }
     _kwSyncCardDatapackCount(folderName, res.datapacks_enabled_count, res.datapacks_count);
@@ -4242,7 +4497,7 @@ async function _kwLoadOverview(forcedSource = "") {
     const worlds = res.worlds || [];
     const shaders = res.shaders || [];
     const rps = res.resourcepacks || [];
-    if (_kwState.backupInfo && _kwState.backupInfo.status !== "running") {
+    if (_kwState.backupInfo && _kwState.backupInfo.status !== "running" && !_kwState.backupInfo.keepNotice) {
       if (!worlds.some((w) => w.folder === _kwState.backupInfo.world_folder)) {
         _kwClearBackupNotice();
       }
@@ -4484,3 +4739,41 @@ if (document.readyState === "loading") {
 } else {
   _kodaInitWorldsAndOldVersions();
 }
+
+async function _kwCheckExternalChangesOnFocus() {
+  const vw = document.getElementById("view-worlds");
+  if (!vw || !vw.classList.contains("active") || _kwFocusBusy || _kwOpPending) return;
+  if (_kwState.backupInfo && _kwState.backupInfo.status === "running") return;
+  if (!state.api || typeof state.api.list_content_overview !== "function") return;
+  const now = Date.now();
+  if (now - _kwLastFocusCheck < 2000) return;
+  _kwLastFocusCheck = now;
+  _kwFocusBusy = true;
+  try {
+    const res = await state.api.list_content_overview(_kwState.source, _kwState.profileId);
+    if (!res || !res.ok || !vw.classList.contains("active")) return;
+    const prevWorlds = ((_kwState.data && _kwState.data.worlds) || []).map((w) => w.folder).sort().join("\n");
+    const nextWorlds = (res.worlds || []).map((w) => w.folder).sort().join("\n");
+    const prevSh = ((_kwState.data && _kwState.data.shaders) || []).length;
+    const prevRp = ((_kwState.data && _kwState.data.resourcepacks) || []).length;
+    const changed =
+      prevWorlds !== nextWorlds ||
+      prevSh !== (res.shaders || []).length ||
+      prevRp !== (res.resourcepacks || []).length;
+    if (changed && typeof _kwLoadOverview === "function") {
+      await _kwLoadOverview();
+    } else if (_kwState.tab === "backups" && typeof _kwLoadAllBackups === "function") {
+      await _kwLoadAllBackups();
+    }
+  } catch (_err) {
+  } finally {
+    _kwFocusBusy = false;
+  }
+}
+
+window.addEventListener("focus", () => {
+  _kwCheckExternalChangesOnFocus();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) _kwCheckExternalChangesOnFocus();
+});

@@ -543,6 +543,140 @@ def _scan_pack_folder(folder: Path) -> List[Dict[str, Any]]:
     return out
 
 
+def _sanitize_world_folder_name(name: str) -> str:
+    import re as _re
+
+    s = _re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name or "")).strip(" .")
+    if not s:
+        s = "Mundo restaurado"
+    if len(s) > 80:
+        s = s[:80].strip(" .") or "Mundo restaurado"
+    reserved = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+    if s.upper().split(".", 1)[0] in reserved:
+        s = "_" + s
+    return s
+
+
+def _derive_folder_from_zip_name(zip_name: str) -> str:
+    import re as _re
+
+    stem = zip_name[:-4] if zip_name.lower().endswith(".zip") else zip_name
+    stem = _re.sub(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_+", "", stem)
+    stem = _re.sub(r"_+\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", "", stem)
+    return _sanitize_world_folder_name(stem)
+
+
+def _unique_restored_folder(saves_dir: Path, base_name: str) -> str:
+    clean = _sanitize_world_folder_name(base_name)
+    cand = f"{clean} (restaurado)"
+    if not (saves_dir / cand).exists():
+        return cand
+    n = 2
+    while True:
+        cand = f"{clean} (restaurado {n})"
+        if not (saves_dir / cand).exists():
+            return cand
+        n += 1
+
+
+def _safe_backup_zip_path(game_dir: Path, zip_name: str) -> Optional[Path]:
+    clean = str(zip_name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or clean in (".", ".."):
+        return None
+    if not clean.lower().endswith(".zip"):
+        return None
+    backups_dir = game_dir / "backups"
+    raw = backups_dir / clean
+    try:
+        if raw.is_symlink():
+            return None
+        b_res = backups_dir.resolve()
+        cand = raw.resolve()
+        cand.relative_to(b_res)
+        return cand
+    except (OSError, ValueError):
+        return None
+
+
+def _inspect_backup_zip_file(zip_path: Path) -> Dict[str, Any]:
+    import re as _re
+    import zipfile as _zipfile
+
+    try:
+        with _zipfile.ZipFile(zip_path, "r") as zf:
+            infos = zf.infolist()
+            level_candidates: List[tuple[int, List[str]]] = []
+            for leaf in ("level.dat", "level.dat_old"):
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    norm = info.filename.replace("\\", "/")
+                    if norm.startswith("/") or _re.match(r"^[A-Za-z]:", norm):
+                        continue
+                    raw_parts = norm.split("/")
+                    if ".." in raw_parts:
+                        continue
+                    parts = [p for p in raw_parts if p and p != "."]
+                    if not parts or "__MACOSX" in parts:
+                        continue
+                    if parts[-1] == leaf:
+                        level_candidates.append((len(parts), parts[:-1]))
+                if level_candidates:
+                    break
+
+            if not level_candidates:
+                return {
+                    "ok": False,
+                    "error": "El archivo .zip no parece ser un mundo de Minecraft (no contiene level.dat).",
+                }
+
+            level_candidates.sort(key=lambda x: (x[0], "/".join(x[1])))
+            root_parts = level_candidates[0][1]
+            suggested = (
+                _sanitize_world_folder_name(root_parts[-1])
+                if root_parts
+                else _derive_folder_from_zip_name(zip_path.name)
+            )
+
+            total_files = 0
+            total_bytes = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    continue
+                norm = info.filename.replace("\\", "/")
+                if norm.startswith("/") or _re.match(r"^[A-Za-z]:", norm):
+                    continue
+                raw_parts = norm.split("/")
+                if ".." in raw_parts:
+                    continue
+                parts = [p for p in raw_parts if p and p != "."]
+                if not parts or parts[: len(root_parts)] != root_parts:
+                    continue
+                rel_parts = parts[len(root_parts) :]
+                if not rel_parts or rel_parts[-1].lower() == "session.lock":
+                    continue
+                total_files += 1
+                total_bytes += max(0, int(info.file_size))
+
+            if total_files == 0:
+                return {"ok": False, "error": "El respaldo .zip est\u00e1 vac\u00edo o no contiene archivos v\u00e1lidos."}
+
+            return {
+                "ok": True,
+                "root_parts": root_parts,
+                "suggested_folder": suggested,
+                "total_files": total_files,
+                "total_bytes": total_bytes,
+                "total_str": _fmt_bytes(total_bytes),
+            }
+    except _zipfile.BadZipFile:
+        return {"ok": False, "error": "El archivo .zip est\u00e1 da\u00f1ado o incompleto."}
+    except OSError as exc:
+        return {"ok": False, "error": f"No se pudo leer el respaldo: {exc}"}
+
+
 def _safe_child_dir(parent: Path, name: str) -> Optional[Path]:
     clean = str(name or "").strip()
     if not clean or "/" in clean or "\\" in clean or clean in (".", ".."):
@@ -578,6 +712,7 @@ class WebBridge:
         self._backup_cancel = False
         self._backup_state: Dict[str, Any] = {
             "status": "idle",
+            "op": "backup",
             "source": "",
             "profile_id": "",
             "world_folder": "",
@@ -1962,7 +2097,7 @@ class WebBridge:
         saves_dir = g_dir / "saves"
         world_dir = _safe_child_dir(saves_dir, world_folder)
         if world_dir is None or not world_dir.is_dir():
-            return {"ok": False, "error": "No se encontr\u00f3 la carpeta del mundo."}
+            return {"ok": False, "not_found": True, "error": "No se encontr\u00f3 la carpeta del mundo."}
 
         level_dat = world_dir / "level.dat"
         nbt = _read_level_dat_info(level_dat) if level_dat.is_file() else {}
@@ -2055,6 +2190,259 @@ class WebBridge:
             self._backup_cancel = False
             self._backup_state = {"status": "idle", "seq": 0}
 
+    def inspect_world_backup(self, source: str, profile_id: str, zip_name: str) -> Dict[str, Any]:
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        zip_path = _safe_backup_zip_path(g_dir, zip_name)
+        if zip_path is None or not zip_path.is_file():
+            return {"ok": False, "not_found": True, "error": "No se encontr\u00f3 el archivo de respaldo."}
+        info = _inspect_backup_zip_file(zip_path)
+        if not info.get("ok"):
+            return info
+        suggested = str(info["suggested_folder"])
+        saves_dir = g_dir / "saves"
+        exists = (saves_dir / suggested).exists()
+        return {
+            "ok": True,
+            "zip_name": zip_path.name,
+            "suggested_folder": suggested,
+            "exists": exists,
+            "total_files": info["total_files"],
+            "total_bytes": info["total_bytes"],
+            "total_str": info["total_str"],
+        }
+
+    def delete_world_backup(self, source: str, profile_id: str, zip_name: str) -> Dict[str, Any]:
+        self._ensure_backup_attrs()
+        clean = str(zip_name or "").strip()
+        with self._backup_lock:
+            if (
+                self._backup_state.get("status") == "running"
+                and self._backup_state.get("op") == "restore"
+                and self._backup_state.get("zip_name") == clean
+            ):
+                return {"ok": False, "error": "No puedes eliminar un respaldo que se est\u00e1 restaurando."}
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        zip_path = _safe_backup_zip_path(g_dir, clean)
+        if zip_path is None or not zip_path.is_file():
+            return {"ok": False, "not_found": True, "error": "El archivo de respaldo ya no existe."}
+        try:
+            zip_path.unlink()
+        except PermissionError:
+            return {"ok": False, "error": "El archivo est\u00e1 en uso y no se pudo eliminar."}
+        except OSError as exc:
+            return {"ok": False, "error": f"No se pudo eliminar el respaldo: {exc}"}
+        return {"ok": True, "deleted": zip_path.name}
+
+    def start_world_restore(self, source: str, profile_id: str, zip_name: str, mode: str = "restore") -> Dict[str, Any]:
+        import re as _re
+        import shutil as _shutil
+        import zipfile as _zipfile
+
+        self._ensure_backup_attrs()
+        req_mode = str(mode or "restore").strip().lower()
+        if req_mode not in ("restore", "copy", "overwrite"):
+            return {"ok": False, "error": "Modo de restauraci\u00f3n no v\u00e1lido."}
+
+        with self._backup_lock:
+            if self._backup_state.get("status") == "running":
+                return {"ok": False, "error": "Ya hay un respaldo o restauraci\u00f3n en curso."}
+
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        zip_path = _safe_backup_zip_path(g_dir, zip_name)
+        if zip_path is None or not zip_path.is_file():
+            return {"ok": False, "not_found": True, "error": "No se encontr\u00f3 el archivo de respaldo."}
+
+        info = _inspect_backup_zip_file(zip_path)
+        if not info.get("ok"):
+            return info
+
+        saves_dir = g_dir / "saves"
+        try:
+            saves_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "error": f"No se pudo acceder a saves/: {exc}"}
+
+        suggested = str(info["suggested_folder"])
+        root_parts: List[str] = list(info["root_parts"])
+        total_files = int(info["total_files"])
+        total_bytes = int(info["total_bytes"])
+
+        if req_mode == "overwrite":
+            target_name = suggested
+        else:
+            target_name = _unique_restored_folder(saves_dir, suggested) if (saves_dir / suggested).exists() else suggested
+
+        margin = 128 * 1024 * 1024
+        try:
+            free_b = _shutil.disk_usage(g_dir).free
+            if free_b < total_bytes + margin:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Espacio insuficiente en disco: se necesitan ~{_fmt_bytes(total_bytes + margin)} "
+                        f"libres y hay {_fmt_bytes(free_b)} disponibles."
+                    ),
+                }
+        except OSError:
+            pass
+
+        stamp_ms = int(time.time() * 1000)
+        stage_dir = g_dir / f".koda_restore_tmp_{stamp_ms}"
+        rollback_dir = g_dir / f".koda_restore_old_{stamp_ms}"
+
+        with self._backup_lock:
+            self._backup_cancel = False
+            next_seq = int(self._backup_state.get("seq") or 0) + 1
+            self._backup_state = {
+                "status": "running",
+                "op": "restore",
+                "source": str(source or "minecraft"),
+                "profile_id": str(profile_id or ""),
+                "world_folder": target_name,
+                "world_name": target_name,
+                "zip_name": zip_path.name,
+                "zip_size_str": "",
+                "done_files": 0,
+                "total_files": total_files,
+                "done_bytes": 0,
+                "total_bytes": total_bytes,
+                "done_str": "0 B",
+                "total_str": _fmt_bytes(total_bytes),
+                "percent": 0,
+                "error": "",
+                "seq": next_seq,
+            }
+
+        def restore_worker() -> None:
+            done_bytes = 0
+            done_files = 0
+            last_report = 0.0
+            final_name = target_name
+            try:
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                stage_res = stage_dir.resolve()
+                with _zipfile.ZipFile(zip_path, "r") as zf:
+                    for zinfo in zf.infolist():
+                        if zinfo.is_dir():
+                            continue
+                        if ((zinfo.external_attr >> 16) & 0o170000) == 0o120000:
+                            continue
+                        norm = zinfo.filename.replace("\\", "/")
+                        if norm.startswith("/") or _re.match(r"^[A-Za-z]:", norm):
+                            continue
+                        raw_parts = norm.split("/")
+                        if ".." in raw_parts:
+                            continue
+                        parts = [p for p in raw_parts if p and p != "."]
+                        if not parts or parts[: len(root_parts)] != root_parts:
+                            continue
+                        rel_parts = parts[len(root_parts) :]
+                        if not rel_parts or rel_parts[-1].lower() == "session.lock":
+                            continue
+
+                        with self._backup_lock:
+                            if self._backup_cancel:
+                                raise InterruptedError("Restauraci\u00f3n cancelada por el usuario.")
+
+                        dest_fp = stage_dir.joinpath(*rel_parts)
+                        try:
+                            dest_fp.resolve().relative_to(stage_res)
+                        except (OSError, ValueError):
+                            continue
+                        dest_fp.parent.mkdir(parents=True, exist_ok=True)
+                        with zf.open(zinfo, "r") as rf, open(dest_fp, "wb") as wf:
+                            while True:
+                                chunk = rf.read(2 * 1024 * 1024)
+                                if not chunk:
+                                    break
+                                wf.write(chunk)
+                                done_bytes += len(chunk)
+                                now = time.monotonic()
+                                if now - last_report >= 0.12:
+                                    last_report = now
+                                    pct = int(min(99, (done_bytes * 100 // total_bytes) if total_bytes > 0 else 99))
+                                    with self._backup_lock:
+                                        if self._backup_cancel:
+                                            raise InterruptedError("Restauraci\u00f3n cancelada por el usuario.")
+                                        self._backup_state["done_bytes"] = done_bytes
+                                        self._backup_state["done_files"] = done_files
+                                        self._backup_state["done_str"] = _fmt_bytes(done_bytes)
+                                        self._backup_state["percent"] = pct
+                        try:
+                            dt_ts = datetime(*zinfo.date_time).timestamp()
+                            if dt_ts > 0:
+                                os.utime(dest_fp, (dt_ts, dt_ts))
+                        except Exception:
+                            pass
+                        done_files += 1
+
+                if not ((stage_dir / "level.dat").is_file() or (stage_dir / "level.dat_old").is_file()):
+                    raise ValueError("El mundo extra\u00eddo no contiene level.dat.")
+
+                with self._backup_lock:
+                    if self._backup_cancel:
+                        raise InterruptedError("Restauraci\u00f3n cancelada por el usuario.")
+
+                target_dir = saves_dir / final_name
+                if req_mode == "overwrite":
+                    if target_dir.exists():
+                        target_dir.rename(rollback_dir)
+                        try:
+                            stage_dir.rename(target_dir)
+                        except Exception:
+                            if rollback_dir.exists() and not target_dir.exists():
+                                rollback_dir.rename(target_dir)
+                            raise
+                        _shutil.rmtree(rollback_dir, ignore_errors=True)
+                    else:
+                        stage_dir.rename(target_dir)
+                else:
+                    if target_dir.exists():
+                        final_name = _unique_restored_folder(saves_dir, suggested)
+                        target_dir = saves_dir / final_name
+                    stage_dir.rename(target_dir)
+
+                nbt = _read_level_dat_info(target_dir / "level.dat")
+                disp = str(nbt.get("level_name") or final_name)
+                with self._backup_lock:
+                    self._backup_state["status"] = "done"
+                    self._backup_state["world_folder"] = final_name
+                    self._backup_state["world_name"] = disp
+                    self._backup_state["done_files"] = total_files
+                    self._backup_state["done_bytes"] = total_bytes
+                    self._backup_state["done_str"] = _fmt_bytes(total_bytes)
+                    self._backup_state["zip_size_str"] = _fmt_bytes(total_bytes)
+                    self._backup_state["percent"] = 100
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+            except InterruptedError:
+                _shutil.rmtree(stage_dir, ignore_errors=True)
+                with self._backup_lock:
+                    self._backup_state["status"] = "cancelled"
+                    self._backup_state["error"] = "Restauraci\u00f3n cancelada."
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+            except PermissionError:
+                _shutil.rmtree(stage_dir, ignore_errors=True)
+                with self._backup_lock:
+                    self._backup_state["status"] = "error"
+                    self._backup_state["error"] = "El mundo est\u00e1 en uso. Cierra Minecraft e int\u00e9ntalo de nuevo."
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+            except Exception as exc:
+                _shutil.rmtree(stage_dir, ignore_errors=True)
+                with self._backup_lock:
+                    self._backup_state["status"] = "error"
+                    self._backup_state["error"] = f"Error al restaurar respaldo: {exc}"
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+
+        threading.Thread(target=restore_worker, daemon=True).start()
+        with self._backup_lock:
+            return {"ok": True, "state": dict(self._backup_state)}
+
     def list_all_backups(self, source: str = "", profile_id: str = "") -> Dict[str, Any]:
         src = str(source or self._settings.get("profile_source") or "minecraft").lower()
         if src not in ("minecraft", "koda"):
@@ -2120,7 +2508,7 @@ class WebBridge:
             return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
         world_dir = _safe_child_dir(g_dir / "saves", world_folder)
         if world_dir is None or not world_dir.is_dir():
-            return {"ok": False, "error": "No se encontr\u00f3 la carpeta del mundo."}
+            return {"ok": False, "not_found": True, "error": "No se encontr\u00f3 la carpeta del mundo."}
 
         backups_dir = g_dir / "backups"
         try:
@@ -2180,6 +2568,7 @@ class WebBridge:
             next_seq = int(self._backup_state.get("seq") or 0) + 1
             self._backup_state = {
                 "status": "running",
+                "op": "backup",
                 "source": str(source or "minecraft"),
                 "profile_id": str(profile_id or ""),
                 "world_folder": world_dir.name,

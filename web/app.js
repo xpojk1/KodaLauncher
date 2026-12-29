@@ -2938,7 +2938,9 @@ function updateSkinClearance() {
       ? $("home-unified")
       : activeId === "view-instance"
         ? $("instance-view-root")
-        : null;
+        : activeId === "view-worlds"
+          ? document.querySelector("#view-worlds .kw-shell")
+          : null;
 
   const gap = 22;
   const neededRightZone = Math.max(0, Math.ceil(viewRect.right - headRect.left + gap));
@@ -3534,7 +3536,12 @@ const _kwState = {
   profileId: "",
   tab: "worlds",
   selectedWorld: "",
+  selectedDetail: null,
   data: null,
+  backupPollTimer: null,
+  backupInfo: null,
+  backupNoticeTimer: null,
+  lastBackupSeq: 0,
 };
 
 function _kwPlaceholderIconSvg(size = 24) {
@@ -3543,6 +3550,69 @@ function _kwPlaceholderIconSvg(size = 24) {
 
 function _kwFolderSvg(size = 14) {
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+}
+
+function _kwTrashSvg(size = 14) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+}
+
+function _kwArchiveSvg(size = 14) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`;
+}
+
+function _kwDpLabel(enabledCnt, totalCnt) {
+  const t = Number(totalCnt || 0);
+  const e = enabledCnt === undefined || enabledCnt === null ? t : Number(enabledCnt);
+  if (t > 0 && e !== t) return `Datapacks (${e}/${t})`;
+  return `Datapacks (${t})`;
+}
+
+function _kwConfirmDialog({ title, message, confirmText = "Eliminar" }) {
+  return new Promise((resolve) => {
+    let modal = document.getElementById("kw-confirm-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "kw-confirm-modal";
+      modal.className = "kw-modal-backdrop hidden";
+      modal.innerHTML = `
+        <div class="kw-modal-card" role="dialog" aria-modal="true">
+          <h3 class="kw-modal-title" id="kw-cm-title"></h3>
+          <p class="kw-modal-desc" id="kw-cm-desc"></p>
+          <div class="kw-modal-actions">
+            <button id="kw-cm-cancel" class="btn-ghost-sm" type="button">Cancelar</button>
+            <button id="kw-cm-ok" class="kw-btn-danger" type="button">Eliminar</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+    }
+    const titleEl = modal.querySelector("#kw-cm-title");
+    const descEl = modal.querySelector("#kw-cm-desc");
+    const cancelBtn = modal.querySelector("#kw-cm-cancel");
+    const okBtn = modal.querySelector("#kw-cm-ok");
+    if (titleEl) titleEl.textContent = title || "Confirmar acci\u00f3n";
+    if (descEl) descEl.textContent = message || "";
+    if (okBtn) okBtn.textContent = confirmText;
+    modal.classList.remove("hidden");
+
+    const cleanup = (val) => {
+      modal.classList.add("hidden");
+      cancelBtn.removeEventListener("click", onCancel);
+      okBtn.removeEventListener("click", onOk);
+      modal.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey);
+      resolve(val);
+    };
+    const onCancel = () => cleanup(false);
+    const onOk = () => cleanup(true);
+    const onBackdrop = (e) => { if (e.target === modal) cleanup(false); };
+    const onKey = (e) => { if (e.key === "Escape") cleanup(false); };
+
+    cancelBtn.addEventListener("click", onCancel);
+    okBtn.addEventListener("click", onOk);
+    modal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+  });
 }
 
 function _kwSetTab(tab) {
@@ -3607,14 +3677,336 @@ function _kwRenderPacksList(elId, items, emptyText) {
     .join("");
 }
 
-async function _kwSelectWorld(folderName) {
+function _kwSyncCardDatapackCount(folderName, enabledCnt, totalCnt) {
+  document.querySelectorAll(".kw-world-card").forEach((c) => {
+    if (c.dataset.folder === folderName) {
+      const span = c.querySelector(".kw-dp-btn span");
+      if (span) span.textContent = _kwDpLabel(enabledCnt, totalCnt);
+    }
+  });
+  if (_kwState.data && Array.isArray(_kwState.data.worlds)) {
+    const w = _kwState.data.worlds.find((x) => x.folder === folderName);
+    if (w) {
+      w.datapacks_count = totalCnt;
+      w.datapacks_enabled_count = enabledCnt;
+    }
+  }
+}
+
+function _kwClearBackupNotice() {
+  if (_kwState.backupNoticeTimer) {
+    clearTimeout(_kwState.backupNoticeTimer);
+    _kwState.backupNoticeTimer = null;
+  }
+  if (_kwState.backupInfo && _kwState.backupInfo.status !== "running") {
+    _kwState.backupInfo = null;
+  }
+}
+
+function _kwScheduleBackupNoticeClear(ms = 7000) {
+  if (_kwState.backupNoticeTimer) {
+    clearTimeout(_kwState.backupNoticeTimer);
+    _kwState.backupNoticeTimer = null;
+  }
+  _kwState.backupNoticeTimer = setTimeout(() => {
+    _kwState.backupNoticeTimer = null;
+    if (_kwState.backupInfo && _kwState.backupInfo.status !== "running") {
+      _kwState.backupInfo = null;
+      _kwRenderBackupUI();
+    }
+  }, ms);
+}
+
+function _kwRenderBackupUI() {
+  const b = _kwState.backupInfo;
+  const isRunning = Boolean(b && b.status === "running");
+  const matchesSelected = Boolean(
+    b &&
+    b.world_folder === _kwState.selectedWorld &&
+    b.source === _kwState.source &&
+    (b.profile_id || "") === (_kwState.profileId || "")
+  );
+
+  // Banner global si hay backup en curso de otro mundo o fuera de la subpestana Mundos
+  const banner = document.getElementById("kw-global-backup-banner");
+  if (banner) {
+    if (isRunning && (!matchesSelected || _kwState.tab !== "worlds")) {
+      banner.classList.remove("hidden");
+      banner.innerHTML = `
+        <div class="kw-backup-msg">
+          <span>Respaldando <strong>${escapeHtml(b.world_name || b.world_folder)}</strong> (${escapeHtml(b.done_str || "0 B")} / ${escapeHtml(b.total_str || "0 B")}) &middot; ${b.percent || 0}%</span>
+          <button id="kw-g-bkp-cancel" class="btn-ghost-xs" type="button">Cancelar</button>
+        </div>
+        <div class="kw-progress-bar"><div class="kw-progress-fill" style="width:${b.percent || 0}%"></div></div>
+      `;
+      const cb = banner.querySelector("#kw-g-bkp-cancel");
+      if (cb) cb.addEventListener("click", () => state.api.cancel_world_backup());
+    } else {
+      banner.classList.add("hidden");
+    }
+  }
+
+  // Slot dentro del panel derecho del mundo
+  const slot = document.getElementById("kw-backup-slot");
+  const res = _kwState.selectedDetail;
+  if (!slot || !res) return;
+
+  const bkpItems = Array.isArray(res.backups) ? res.backups : [];
+  const listHtml = bkpItems.length
+    ? `<div class="kw-backup-list">${bkpItems
+        .map(
+          (it) => `<div class="kw-backup-item"><span class="kw-backup-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span><span style="white-space:nowrap">${escapeHtml(it.size_str)}</span></div>`
+        )
+        .join("")}</div>`
+    : `<div style="font-size:11.5px;color:var(--text-dim,#9aa0b4)">Sin respaldos .zip para este mundo todav&iacute;a.</div>`;
+
+  let statusHtml = "";
+  if (isRunning && matchesSelected) {
+    statusHtml = `
+      <div class="kw-progress-bar"><div class="kw-progress-fill" style="width:${b.percent || 0}%"></div></div>
+      <div class="kw-backup-msg">
+        <span>${escapeHtml(b.done_str || "0 B")} / ${escapeHtml(b.total_str || "0 B")} (${b.done_files || 0}/${b.total_files || 0} archivos) &middot; ${b.percent || 0}%</span>
+        <button id="kw-bkp-cancel-btn" class="btn-ghost-xs" type="button">Cancelar</button>
+      </div>
+    `;
+  } else if (matchesSelected && b.status === "done") {
+    statusHtml = `<div class="kw-backup-ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>Respaldo guardado: ${escapeHtml(b.zip_name || "")} (${escapeHtml(b.zip_size_str || "")})</span><button id="kw-bkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+  } else if (matchesSelected && (b.status === "error" || b.status === "cancelled")) {
+    statusHtml = `<div class="kw-backup-err" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>${escapeHtml(b.error || "No se pudo completar el respaldo.")}</span><button id="kw-bkp-dismiss-btn" class="btn-ghost-xs" type="button" title="Cerrar aviso">&times;</button></div>`;
+  }
+
+  slot.innerHTML = `
+    <div class="kw-backup-head">
+      <div class="kw-stat-label">Respaldos (${res.backups_count || 0})</div>
+      <div style="display:flex;gap:6px">
+        <button id="kw-bkp-open-btn" class="btn-ghost-xs kw-open-btn" type="button">${_kwFolderSvg(12)}<span>backups/</span></button>
+        <button id="kw-bkp-start-btn" class="btn-primary-sm kw-open-btn" type="button" ${isRunning ? "disabled" : ""}>${_kwArchiveSvg(13)}<span>${isRunning && matchesSelected ? "Respaldando..." : "Respaldar (.zip)"}</span></button>
+      </div>
+    </div>
+    ${statusHtml}
+    ${listHtml}
+  `;
+
+  const ob = slot.querySelector("#kw-bkp-open-btn");
+  if (ob) ob.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "backups", ""));
+  const sb = slot.querySelector("#kw-bkp-start-btn");
+  if (sb && !isRunning) sb.addEventListener("click", () => _kwStartBackup(res.folder));
+  const cb = slot.querySelector("#kw-bkp-cancel-btn");
+  if (cb) cb.addEventListener("click", () => state.api.cancel_world_backup());
+  const db = slot.querySelector("#kw-bkp-dismiss-btn");
+  if (db) {
+    db.addEventListener("click", () => {
+      _kwClearBackupNotice();
+      _kwRenderBackupUI();
+    });
+  }
+}
+
+function _kwStartBackupPolling() {
+  if (_kwState.backupPollTimer) return;
+  _kwState.backupPollTimer = setInterval(async () => {
+    if (!state.api || typeof state.api.poll_world_backup !== "function") return;
+    try {
+      const info = await state.api.poll_world_backup();
+      if (!info) return;
+      const prevStatus = _kwState.backupInfo ? _kwState.backupInfo.status : "idle";
+      _kwState.backupInfo = info;
+      _kwRenderBackupUI();
+
+      if (info.status !== "running") {
+        clearInterval(_kwState.backupPollTimer);
+        _kwState.backupPollTimer = null;
+        if (info.status === "done" || info.status === "cancelled") {
+          _kwScheduleBackupNoticeClear(info.status === "done" ? 7000 : 4000);
+        }
+        if (prevStatus === "running" && info.status === "done" && info.world_folder === _kwState.selectedWorld) {
+          _kwSelectWorld(info.world_folder, true);
+        }
+      }
+    } catch (_err) {}
+  }, 250);
+}
+
+async function _kwStartBackup(folderName) {
+  if (!state.api || typeof state.api.start_world_backup !== "function") return;
+  _kwClearBackupNotice();
+  const res = await state.api.start_world_backup(_kwState.source, _kwState.profileId, folderName);
+  if (!res || !res.ok) {
+    _kwState.backupInfo = {
+      status: "error",
+      source: _kwState.source,
+      profile_id: _kwState.profileId,
+      world_folder: folderName,
+      error: (res && res.error) || "No se pudo iniciar el respaldo.",
+    };
+    _kwRenderBackupUI();
+    return;
+  }
+  _kwState.backupInfo = res.state || { status: "running", source: _kwState.source, profile_id: _kwState.profileId, world_folder: folderName, percent: 0 };
+  _kwRenderBackupUI();
+  _kwStartBackupPolling();
+}
+
+function _kwRenderWorldDetail(res) {
+  _kwState.selectedDetail = res;
+  const detailEl = document.getElementById("kw-world-detail");
+  if (!detailEl || !res) return;
+
+  const iconHtml = res.icon_data_url
+    ? `<img class="kw-detail-icon" src="${res.icon_data_url}" alt="Icono" />`
+    : `<div class="kw-detail-icon">${_kwPlaceholderIconSvg(32)}</div>`;
+  const badges = [];
+  if (res.version_name) badges.push(`<span class="kw-badge">${escapeHtml(res.version_name)}</span>`);
+  if (res.game_mode) badges.push(`<span class="kw-badge">${escapeHtml(res.game_mode)}</span>`);
+
+  const dpItems = Array.isArray(res.datapacks_items) ? res.datapacks_items : [];
+  const dpCountLabel = _kwDpLabel(res.datapacks_enabled_count, res.datapacks_count);
+  const dpRowsHtml = dpItems.length
+    ? `<div class="kw-dp-list-rows">${dpItems
+        .map(
+          (d) => `
+        <div class="kw-dp-row ${d.enabled ? "" : "is-disabled"}" data-dp-file="${escapeHtml(d.filename)}">
+          <div class="kw-dp-info">
+            <div class="kw-dp-name" title="${escapeHtml(d.filename)}">${escapeHtml(d.display_name || d.filename)}</div>
+            <div class="kw-dp-meta">${escapeHtml(d.is_dir ? "Carpeta" : "ZIP")} &middot; ${escapeHtml(d.size_str || "0 B")} &middot; ${d.enabled ? "Activo" : "Desactivado"}</div>
+          </div>
+          <div class="kw-dp-actions">
+            <label class="kw-mini-switch" title="${d.enabled ? "Desactivar datapack" : "Activar datapack"}">
+              <input type="checkbox" class="kw-dp-toggle" data-dp-file="${escapeHtml(d.filename)}" ${d.enabled ? "checked" : ""} />
+              <span class="kw-mini-track"></span>
+            </label>
+            <button class="kw-dp-del-btn" type="button" data-dp-file="${escapeHtml(d.filename)}" data-dp-label="${escapeHtml(d.display_name || d.filename)}" title="Eliminar datapack">${_kwTrashSvg(13)}</button>
+          </div>
+        </div>`
+        )
+        .join("")}</div>`
+    : `<div style="font-size:12px;color:var(--text-dim,#9aa0b4);margin-top:6px">Sin datapacks instalados</div>`;
+
+  detailEl.innerHTML = `
+    <div class="kw-detail-top">
+      ${iconHtml}
+      <div style="min-width:0;flex:1">
+        <h3 class="kw-detail-title">${escapeHtml(res.name || res.folder)}</h3>
+        <div class="kw-detail-folder">${escapeHtml(res.folder)}</div>
+        ${badges.length ? `<div class="kw-badges">${badges.join("")}</div>` : ""}
+      </div>
+    </div>
+    <div class="kw-stats-grid">
+      <div class="kw-stat-box">
+        <div class="kw-stat-label">Fecha de creaci&oacute;n</div>
+        <div class="kw-stat-val">${escapeHtml(res.created_str || "\u2014")}</div>
+      </div>
+      <div class="kw-stat-box">
+        <div class="kw-stat-label">&Uacute;ltima vez jugado</div>
+        <div class="kw-stat-val">${escapeHtml(res.last_played_str || "\u2014")}</div>
+      </div>
+      <div class="kw-stat-box">
+        <div class="kw-stat-label">Tiempo jugado</div>
+        <div class="kw-stat-val">${escapeHtml(res.play_time_str || "\u2014")}</div>
+      </div>
+      <div class="kw-stat-box">
+        <div class="kw-stat-label">Peso del mundo</div>
+        <div class="kw-stat-val">${escapeHtml(res.size_str || "\u2014")}</div>
+      </div>
+    </div>
+    <div id="kw-backup-slot" class="kw-backup-box"></div>
+    <div class="kw-dp-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div class="kw-stat-label">${escapeHtml(dpCountLabel)}</div>
+        <button id="kw-det-open-dp" class="btn-ghost-xs kw-open-btn" type="button">${_kwFolderSvg(12)}<span>datapacks/</span></button>
+      </div>
+      <div id="kw-dp-err" class="kw-backup-err" style="display:none"></div>
+      ${dpRowsHtml}
+    </div>
+    <div class="kw-detail-actions">
+      <button id="kw-det-open-world" class="btn-ghost-sm kw-open-btn" type="button">${_kwFolderSvg(14)}<span>Abrir carpeta del mundo</span></button>
+    </div>
+  `;
+
+  _kwRenderBackupUI();
+
+  const bw = detailEl.querySelector("#kw-det-open-world");
+  if (bw) bw.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "world", res.folder));
+  const bd = detailEl.querySelector("#kw-det-open-dp");
+  if (bd) bd.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "datapacks", res.folder));
+
+  const dpErrEl = detailEl.querySelector("#kw-dp-err");
+  const showDpErr = (msg) => {
+    if (!dpErrEl) return;
+    dpErrEl.textContent = msg;
+    dpErrEl.style.display = msg ? "block" : "none";
+  };
+
+  detailEl.querySelectorAll(".kw-dp-toggle").forEach((inp) => {
+    inp.addEventListener("change", async (e) => {
+      const fn = inp.dataset.dpFile;
+      const want = Boolean(e.target.checked);
+      inp.disabled = true;
+      showDpErr("");
+      try {
+        const r = await state.api.toggle_datapack(_kwState.source, _kwState.profileId, res.folder, fn, want);
+        if (!r || !r.ok) {
+          inp.checked = !want;
+          inp.disabled = false;
+          showDpErr((r && r.error) || "No se pudo cambiar el estado del datapack.");
+          return;
+        }
+        if (r.detail && r.detail.ok) {
+          _kwSyncCardDatapackCount(res.folder, r.detail.datapacks_enabled_count, r.detail.datapacks_count);
+          _kwRenderWorldDetail(r.detail);
+        }
+      } catch (_err) {
+        inp.checked = !want;
+        inp.disabled = false;
+        showDpErr("Error comunicando con Python.");
+      }
+    });
+  });
+
+  detailEl.querySelectorAll(".kw-dp-del-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const fn = btn.dataset.dpFile;
+      const lbl = btn.dataset.dpLabel || fn;
+      const ok = await _kwConfirmDialog({
+        title: "Eliminar datapack",
+        message: `\u00bfEliminar permanentemente "${lbl}" de datapacks/? Esta acci\u00f3n no env\u00eda el archivo a la papelera.`,
+        confirmText: "Eliminar",
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      showDpErr("");
+      try {
+        const r = await state.api.delete_datapack(_kwState.source, _kwState.profileId, res.folder, fn);
+        if (!r || !r.ok) {
+          btn.disabled = false;
+          showDpErr((r && r.error) || "No se pudo eliminar el datapack.");
+          return;
+        }
+        if (r.detail && r.detail.ok) {
+          _kwSyncCardDatapackCount(res.folder, r.detail.datapacks_enabled_count, r.detail.datapacks_count);
+          _kwRenderWorldDetail(r.detail);
+        }
+      } catch (_err) {
+        btn.disabled = false;
+        showDpErr("Error eliminando el datapack.");
+      }
+    });
+  });
+}
+
+async function _kwSelectWorld(folderName, silent = false) {
+  if (!silent && _kwState.backupInfo && _kwState.backupInfo.status !== "running" && _kwState.backupInfo.world_folder !== folderName) {
+    _kwClearBackupNotice();
+  }
   _kwState.selectedWorld = folderName;
   document.querySelectorAll(".kw-world-card").forEach((c) => {
     c.classList.toggle("selected", c.dataset.folder === folderName);
   });
   const detailEl = document.getElementById("kw-world-detail");
   if (!detailEl) return;
-  detailEl.innerHTML = `<div class="kw-empty-detail">Leyendo informaci&oacute;n de ${escapeHtml(folderName)}...</div>`;
+  if (!silent) {
+    detailEl.innerHTML = `<div class="kw-empty-detail">Leyendo informaci&oacute;n de ${escapeHtml(folderName)}...</div>`;
+  }
   try {
     const res = await state.api.get_world_detail(_kwState.source, _kwState.profileId, folderName);
     if (_kwState.selectedWorld !== folderName) return;
@@ -3622,59 +4014,10 @@ async function _kwSelectWorld(folderName) {
       detailEl.innerHTML = `<div class="kw-empty-detail">${escapeHtml((res && res.error) || "No se pudo leer el mundo.")}</div>`;
       return;
     }
-    const iconHtml = res.icon_data_url
-      ? `<img class="kw-detail-icon" src="${res.icon_data_url}" alt="Icono" />`
-      : `<div class="kw-detail-icon">${_kwPlaceholderIconSvg(32)}</div>`;
-    const badges = [];
-    if (res.version_name) badges.push(`<span class="kw-badge">${escapeHtml(res.version_name)}</span>`);
-    if (res.game_mode) badges.push(`<span class="kw-badge">${escapeHtml(res.game_mode)}</span>`);
-    const dpChips =
-      res.datapacks && res.datapacks.length
-        ? res.datapacks.map((d) => `<span class="kw-dp-chip">${escapeHtml(d)}</span>`).join("")
-        : `<span style="font-size:12px;color:var(--text-dim,#9aa0b4)">Sin datapacks instalados</span>`;
-
-    detailEl.innerHTML = `
-      <div class="kw-detail-top">
-        ${iconHtml}
-        <div style="min-width:0;flex:1">
-          <h3 class="kw-detail-title">${escapeHtml(res.name || res.folder)}</h3>
-          <div class="kw-detail-folder">${escapeHtml(res.folder)}</div>
-          ${badges.length ? `<div class="kw-badges">${badges.join("")}</div>` : ""}
-        </div>
-      </div>
-      <div class="kw-stats-grid">
-        <div class="kw-stat-box">
-          <div class="kw-stat-label">Fecha de creaci&oacute;n</div>
-          <div class="kw-stat-val">${escapeHtml(res.created_str || "\u2014")}</div>
-        </div>
-        <div class="kw-stat-box">
-          <div class="kw-stat-label">&Uacute;ltima vez jugado</div>
-          <div class="kw-stat-val">${escapeHtml(res.last_played_str || "\u2014")}</div>
-        </div>
-        <div class="kw-stat-box">
-          <div class="kw-stat-label">Tiempo jugado</div>
-          <div class="kw-stat-val">${escapeHtml(res.play_time_str || "\u2014")}</div>
-        </div>
-        <div class="kw-stat-box">
-          <div class="kw-stat-label">Peso del mundo</div>
-          <div class="kw-stat-val">${escapeHtml(res.size_str || "\u2014")}</div>
-        </div>
-      </div>
-      <div class="kw-dp-box">
-        <div class="kw-stat-label">Datapacks (${res.datapacks_count || 0})</div>
-        <div class="kw-dp-list">${dpChips}</div>
-      </div>
-      <div class="kw-detail-actions">
-        <button id="kw-det-open-world" class="btn-ghost-sm kw-open-btn" type="button">${_kwFolderSvg(14)}<span>Abrir carpeta</span></button>
-        <button id="kw-det-open-dp" class="btn-primary-sm kw-open-btn" type="button">${_kwFolderSvg(14)}<span>Abrir datapacks</span></button>
-      </div>
-    `;
-    const bw = detailEl.querySelector("#kw-det-open-world");
-    if (bw) bw.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "world", res.folder));
-    const bd = detailEl.querySelector("#kw-det-open-dp");
-    if (bd) bd.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "datapacks", res.folder));
+    _kwSyncCardDatapackCount(folderName, res.datapacks_enabled_count, res.datapacks_count);
+    _kwRenderWorldDetail(res);
   } catch (_err) {
-    detailEl.innerHTML = `<div class="kw-empty-detail">Error leyendo los datos del mundo.</div>`;
+    if (!silent) detailEl.innerHTML = `<div class="kw-empty-detail">Error leyendo los datos del mundo.</div>`;
   }
 }
 
@@ -3695,6 +4038,11 @@ async function _kwLoadOverview() {
     const worlds = res.worlds || [];
     const shaders = res.shaders || [];
     const rps = res.resourcepacks || [];
+    if (_kwState.backupInfo && _kwState.backupInfo.status !== "running") {
+      if (!worlds.some((w) => w.folder === _kwState.backupInfo.world_folder)) {
+        _kwClearBackupNotice();
+      }
+    }
 
     const cw = document.getElementById("kw-cnt-worlds");
     const cs = document.getElementById("kw-cnt-shaders");
@@ -3711,6 +4059,7 @@ async function _kwLoadOverview() {
         listEl.innerHTML = `<div class="kw-empty-list">No hay mundos en <code>saves/</code> todav&iacute;a.</div>`;
         if (detailEl) detailEl.innerHTML = `<div class="kw-empty-detail">Crea un mundo en el juego o abre la carpeta <code>saves/</code> para pegar uno.</div>`;
         _kwState.selectedWorld = "";
+        _kwState.selectedDetail = null;
       } else {
         worlds.forEach((w) => {
           const card = document.createElement("div");
@@ -3723,6 +4072,7 @@ async function _kwLoadOverview() {
           const subBits = [w.folder];
           if (w.last_played_str && w.last_played_str !== "\u2014") subBits.push(w.last_played_str);
           if (w.version_name) subBits.push(w.version_name);
+          const dpLbl = _kwDpLabel(w.datapacks_enabled_count, w.datapacks_count);
 
           card.innerHTML = `
             ${iconHtml}
@@ -3731,7 +4081,7 @@ async function _kwLoadOverview() {
               <div class="kw-world-sub">${escapeHtml(subBits.join(" \u00b7 "))}</div>
             </div>
             <div class="kw-world-actions">
-              <button class="kw-dp-btn" type="button" title="Abrir carpeta datapacks/">${_kwFolderSvg(13)}<span>Datapacks (${w.datapacks_count || 0})</span></button>
+              <button class="kw-dp-btn" type="button" title="Abrir carpeta datapacks/">${_kwFolderSvg(13)}<span>${escapeHtml(dpLbl)}</span></button>
               <button class="btn-ghost-xs" type="button" title="Abrir carpeta del mundo">${_kwFolderSvg(13)}</button>
             </div>
           `;
@@ -3757,6 +4107,16 @@ async function _kwLoadOverview() {
 
     _kwRenderPacksList("kw-shaders-list", shaders, "No hay shaders en shaderpacks/. Usa el bot\u00f3n de arriba para abrir la carpeta.");
     _kwRenderPacksList("kw-rp-list", rps, "No hay paquetes de recursos en resourcepacks/. Usa el bot\u00f3n de arriba para abrir la carpeta.");
+
+    if (typeof state.api.poll_world_backup === "function") {
+      try {
+        const bi = await state.api.poll_world_backup();
+        if (bi && bi.status === "running") {
+          _kwState.backupInfo = bi;
+          _kwStartBackupPolling();
+        }
+      } catch (_err) {}
+    }
   } catch (_err) {
     if (dirEl) dirEl.textContent = "Error al cargar Mundos y Packs.";
   }
@@ -3777,6 +4137,7 @@ function _kwShowWorldsView() {
   if (navW) navW.classList.add("active");
   if (viewW) viewW.classList.add("active");
   state.activeView = "worlds";
+  _kwClearBackupNotice();
   if (!_kwState.inited) {
     _kwState.inited = true;
     const prefSrc = (state.boot && state.boot.settings && state.boot.settings.profile_source) || "minecraft";
@@ -3784,6 +4145,7 @@ function _kwShowWorldsView() {
     _kwUpdateSrcButtons();
   }
   _kwLoadOverview();
+  if (typeof scheduleSkinClearance === "function") scheduleSkinClearance();
 }
 
 function _kodaInitWorldsAndOldVersions() {
@@ -3812,18 +4174,22 @@ function _kodaInitWorldsAndOldVersions() {
   const kdBtn = document.getElementById("kw-src-koda");
   if (mcBtn) {
     mcBtn.addEventListener("click", () => {
+      _kwClearBackupNotice();
       _kwState.source = "minecraft";
       _kwState.profileId = "";
       _kwState.selectedWorld = "";
+      _kwState.selectedDetail = null;
       _kwUpdateSrcButtons();
       _kwLoadOverview();
     });
   }
   if (kdBtn) {
     kdBtn.addEventListener("click", () => {
+      _kwClearBackupNotice();
       _kwState.source = "koda";
       _kwState.profileId = "";
       _kwState.selectedWorld = "";
+      _kwState.selectedDetail = null;
       _kwUpdateSrcButtons();
       _kwLoadOverview();
     });
@@ -3832,20 +4198,27 @@ function _kodaInitWorldsAndOldVersions() {
   const sel = document.getElementById("kw-profile-select");
   if (sel) {
     sel.addEventListener("change", () => {
+      _kwClearBackupNotice();
       _kwState.profileId = sel.value;
       _kwState.selectedWorld = "";
+      _kwState.selectedDetail = null;
       _kwLoadOverview();
     });
   }
   const refBtn = document.getElementById("kw-refresh-btn");
-  if (refBtn) refBtn.addEventListener("click", _kwLoadOverview);
+  if (refBtn) {
+    refBtn.addEventListener("click", () => {
+      _kwClearBackupNotice();
+      _kwLoadOverview();
+    });
+  }
 
   const tabW = document.getElementById("kw-tab-worlds");
   const tabS = document.getElementById("kw-tab-shaders");
   const tabR = document.getElementById("kw-tab-resourcepacks");
-  if (tabW) tabW.addEventListener("click", () => _kwSetTab("worlds"));
-  if (tabS) tabS.addEventListener("click", () => _kwSetTab("shaders"));
-  if (tabR) tabR.addEventListener("click", () => _kwSetTab("resourcepacks"));
+  if (tabW) tabW.addEventListener("click", () => { _kwSetTab("worlds"); _kwRenderBackupUI(); });
+  if (tabS) tabS.addEventListener("click", () => { _kwSetTab("shaders"); _kwRenderBackupUI(); });
+  if (tabR) tabR.addEventListener("click", () => { _kwSetTab("resourcepacks"); _kwRenderBackupUI(); });
 
   const openAct = document.getElementById("kw-open-active-folder");
   if (openAct) {

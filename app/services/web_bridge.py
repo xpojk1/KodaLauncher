@@ -396,21 +396,85 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
-def _list_datapacks(world_dir: Path) -> List[str]:
+def _is_minecraft_world_dir(world_dir: Path) -> bool:
+    """True solo si la carpeta corresponde a un mundo real de Minecraft Java."""
+    if not world_dir.is_dir() or world_dir.name.startswith("."):
+        return False
+    return (world_dir / "level.dat").is_file() or (world_dir / "level.dat_old").is_file()
+
+
+def _list_datapacks_detailed(world_dir: Path) -> List[Dict[str, Any]]:
     dp_dir = world_dir / "datapacks"
     if not dp_dir.is_dir():
         return []
-    items: List[str] = []
+    items: List[Dict[str, Any]] = []
     try:
-        for p in sorted(dp_dir.iterdir(), key=lambda x: x.name.lower()):
+        entries = sorted(dp_dir.iterdir(), key=lambda x: x.name.lower())
+        for p in entries:
             if p.name.startswith("."):
                 continue
-            if p.is_dir() or p.suffix.lower() == ".zip":
-                items.append(p.name)
+            low = p.name.lower()
+            is_disabled = low.endswith(".disabled")
+            is_dir = p.is_dir()
+            if not is_dir:
+                is_zip_like = low.endswith(".zip") or low.endswith(".zip.disabled")
+                if not is_zip_like:
+                    continue
+            display = p.name[:-9] if is_disabled else p.name
+            try:
+                sz = _dir_size_bytes(p) if is_dir else p.stat().st_size
+            except OSError:
+                sz = 0
+            items.append({
+                "filename": p.name,
+                "display_name": display,
+                "enabled": not is_disabled,
+                "is_dir": is_dir,
+                "size_bytes": sz,
+                "size_str": _fmt_bytes(sz),
+            })
     except OSError:
         return []
+    items.sort(key=lambda x: (not x["enabled"], x["display_name"].lower()))
     return items
 
+
+def _list_datapacks(world_dir: Path) -> List[str]:
+    return [d["filename"] for d in _list_datapacks_detailed(world_dir)]
+
+
+def _sanitize_backup_prefix(folder_name: str) -> str:
+    import re as _re
+    cleaned = _re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(folder_name or "")).strip(" .")
+    return cleaned or "world"
+
+
+def _list_world_backups(game_dir: Path, world_folder: str, limit: int = 5) -> Dict[str, Any]:
+    backups_dir = game_dir / "backups"
+    if not backups_dir.is_dir():
+        return {"count": 0, "items": []}
+    prefix = _sanitize_backup_prefix(world_folder) + "_"
+    found: List[tuple[float, Dict[str, Any]]] = []
+    try:
+        for p in backups_dir.iterdir():
+            if not p.is_file() or p.suffix.lower() != ".zip":
+                continue
+            if not p.name.startswith(prefix):
+                continue
+            try:
+                st = p.stat()
+                found.append((st.st_mtime, {
+                    "name": p.name,
+                    "size_bytes": st.st_size,
+                    "size_str": _fmt_bytes(st.st_size),
+                    "created_str": _fmt_ts_local(st.st_mtime),
+                }))
+            except OSError:
+                continue
+    except OSError:
+        return {"count": 0, "items": []}
+    found.sort(key=lambda x: x[0], reverse=True)
+    return {"count": len(found), "items": [x[1] for x in found[:limit]]}
 
 def _scan_pack_folder(folder: Path) -> List[Dict[str, Any]]:
     if not folder.is_dir():
@@ -472,6 +536,26 @@ class WebBridge:
         self._max_ram_gb = _detect_system_ram_gb()
 
         self._lock = threading.Lock()
+        self._backup_lock = threading.Lock()
+        self._backup_cancel = False
+        self._backup_state: Dict[str, Any] = {
+            "status": "idle",
+            "source": "",
+            "profile_id": "",
+            "world_folder": "",
+            "world_name": "",
+            "zip_name": "",
+            "zip_size_str": "",
+            "done_files": 0,
+            "total_files": 0,
+            "done_bytes": 0,
+            "total_bytes": 0,
+            "done_str": "0 B",
+            "total_str": "0 B",
+            "percent": 0,
+            "error": "",
+            "seq": 0,
+        }
         self._proc: Optional[subprocess.Popen] = None
         self._log_lines: List[str] = []
         self._launch: Dict[str, Any] = {
@@ -1799,12 +1883,16 @@ class WebBridge:
                             last_ts = dir_mtime
                     else:
                         last_ts = dir_mtime
-                    dps = _list_datapacks(entry)
+                    if not _is_minecraft_world_dir(entry):
+                        continue
+                    dp_items = _list_datapacks_detailed(entry)
+                    dp_enabled = sum(1 for d in dp_items if d["enabled"])
                     worlds.append({
                         "folder": entry.name,
                         "name": str(nbt.get("level_name") or entry.name),
                         "icon_data_url": _read_world_icon_b64(entry),
-                        "datapacks_count": len(dps),
+                        "datapacks_count": len(dp_items),
+                        "datapacks_enabled_count": dp_enabled,
                         "created_str": _fmt_ts_local(created_ts),
                         "last_played_ts": last_ts,
                         "last_played_str": _fmt_ts_local(last_ts),
@@ -1860,7 +1948,9 @@ class WebBridge:
 
         ticks = _read_world_play_ticks(world_dir)
         size_b = _dir_size_bytes(world_dir)
-        dps = _list_datapacks(world_dir)
+        dp_items = _list_datapacks_detailed(world_dir)
+        dp_enabled = sum(1 for d in dp_items if d["enabled"])
+        bkp_info = _list_world_backups(g_dir, world_dir.name)
 
         return {
             "ok": True,
@@ -1873,8 +1963,12 @@ class WebBridge:
             "play_time_str": _fmt_play_time(ticks),
             "size_bytes": size_b,
             "size_str": _fmt_bytes(size_b),
-            "datapacks_count": len(dps),
-            "datapacks": dps,
+            "datapacks_count": len(dp_items),
+            "datapacks_enabled_count": dp_enabled,
+            "datapacks": [d["filename"] for d in dp_items],
+            "datapacks_items": dp_items,
+            "backups_count": bkp_info["count"],
+            "backups": bkp_info["items"],
             "version_name": str(nbt.get("version_name") or ""),
             "game_mode": _game_mode_label(nbt.get("game_type")),
             "world_dir": str(world_dir),
@@ -1906,6 +2000,9 @@ class WebBridge:
                 return {"ok": False, "error": "El mundo no existe."}
             target = wd / "datapacks"
             target.mkdir(parents=True, exist_ok=True)
+        elif k == "backups":
+            target = g_dir / "backups"
+            target.mkdir(parents=True, exist_ok=True)
         elif k == "root":
             target = g_dir
             target.mkdir(parents=True, exist_ok=True)
@@ -1913,3 +2010,265 @@ class WebBridge:
             return {"ok": False, "error": "Tipo de carpeta desconocido."}
 
         return {"ok": _open_path_in_os(target), "path": str(target)}
+
+    def _ensure_backup_attrs(self) -> None:
+        if not hasattr(self, "_backup_lock"):
+            self._backup_lock = threading.Lock()
+            self._backup_cancel = False
+            self._backup_state = {"status": "idle", "seq": 0}
+
+    def poll_world_backup(self) -> Dict[str, Any]:
+        self._ensure_backup_attrs()
+        with self._backup_lock:
+            return dict(self._backup_state)
+
+    def cancel_world_backup(self) -> Dict[str, Any]:
+        self._ensure_backup_attrs()
+        with self._backup_lock:
+            if self._backup_state.get("status") == "running":
+                self._backup_cancel = True
+                return {"ok": True}
+        return {"ok": False}
+
+    def start_world_backup(self, source: str, profile_id: str, world_folder: str) -> Dict[str, Any]:
+        import shutil as _shutil
+        import zipfile as _zipfile
+
+        self._ensure_backup_attrs()
+        with self._backup_lock:
+            if self._backup_state.get("status") == "running":
+                return {"ok": False, "error": "Ya hay un respaldo en curso."}
+
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        world_dir = _safe_child_dir(g_dir / "saves", world_folder)
+        if world_dir is None or not world_dir.is_dir():
+            return {"ok": False, "error": "No se encontr\u00f3 la carpeta del mundo."}
+
+        backups_dir = g_dir / "backups"
+        try:
+            backups_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "error": f"No se pudo crear la carpeta backups/: {exc}"}
+
+        files_to_zip: List[tuple[Path, str, int]] = []
+        total_bytes = 0
+        try:
+            for root, _dirs, files in os.walk(world_dir, followlinks=False):
+                root_p = Path(root)
+                for fname in files:
+                    if fname.lower() == "session.lock":
+                        continue
+                    fp = root_p / fname
+                    try:
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                        sz = fp.stat().st_size
+                        rel = fp.relative_to(world_dir).as_posix()
+                        files_to_zip.append((fp, f"{world_dir.name}/{rel}", sz))
+                        total_bytes += sz
+                    except OSError:
+                        continue
+        except OSError as exc:
+            return {"ok": False, "error": f"Error leyendo archivos del mundo: {exc}"}
+
+        if not files_to_zip:
+            return {"ok": False, "error": "La carpeta del mundo no contiene archivos para respaldar."}
+
+        margin = 128 * 1024 * 1024
+        try:
+            free_b = _shutil.disk_usage(backups_dir).free
+            if free_b < total_bytes + margin:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Espacio insuficiente en disco: se necesitan ~{_fmt_bytes(total_bytes + margin)} "
+                        f"libres y hay {_fmt_bytes(free_b)} disponibles."
+                    ),
+                }
+        except OSError:
+            pass
+
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        zip_name = f"{_sanitize_backup_prefix(world_dir.name)}_{stamp}.zip"
+        dest_zip = backups_dir / zip_name
+        tmp_zip = backups_dir / (zip_name + ".tmp")
+
+        nbt = _read_level_dat_info(world_dir / "level.dat")
+        display_name = str(nbt.get("level_name") or world_dir.name)
+        total_files = len(files_to_zip)
+
+        with self._backup_lock:
+            self._backup_cancel = False
+            next_seq = int(self._backup_state.get("seq") or 0) + 1
+            self._backup_state = {
+                "status": "running",
+                "source": str(source or "minecraft"),
+                "profile_id": str(profile_id or ""),
+                "world_folder": world_dir.name,
+                "world_name": display_name,
+                "zip_name": zip_name,
+                "zip_size_str": "",
+                "done_files": 0,
+                "total_files": total_files,
+                "done_bytes": 0,
+                "total_bytes": total_bytes,
+                "done_str": "0 B",
+                "total_str": _fmt_bytes(total_bytes),
+                "percent": 0,
+                "error": "",
+                "seq": next_seq,
+            }
+
+        def backup_worker() -> None:
+            done_bytes = 0
+            done_files = 0
+            last_report = 0.0
+            try:
+                with _zipfile.ZipFile(tmp_zip, "w", compression=_zipfile.ZIP_STORED, allowZip64=True) as zf:
+                    for fp, arcname, _sz in files_to_zip:
+                        with self._backup_lock:
+                            if self._backup_cancel:
+                                raise InterruptedError("Respaldo cancelado por el usuario.")
+                        zinfo = _zipfile.ZipInfo.from_file(fp, arcname=arcname)
+                        zinfo.compress_type = _zipfile.ZIP_STORED
+                        with open(fp, "rb") as rf, zf.open(zinfo, "w", force_zip64=True) as wf:
+                            while True:
+                                chunk = rf.read(2 * 1024 * 1024)
+                                if not chunk:
+                                    break
+                                wf.write(chunk)
+                                done_bytes += len(chunk)
+                                now = time.monotonic()
+                                if now - last_report >= 0.12:
+                                    last_report = now
+                                    pct = int(min(99, (done_bytes * 100 // total_bytes) if total_bytes > 0 else 99))
+                                    with self._backup_lock:
+                                        if self._backup_cancel:
+                                            raise InterruptedError("Respaldo cancelado por el usuario.")
+                                        self._backup_state["done_bytes"] = done_bytes
+                                        self._backup_state["done_files"] = done_files
+                                        self._backup_state["done_str"] = _fmt_bytes(done_bytes)
+                                        self._backup_state["percent"] = pct
+                        done_files += 1
+
+                tmp_zip.replace(dest_zip)
+                final_sz = dest_zip.stat().st_size if dest_zip.is_file() else done_bytes
+                with self._backup_lock:
+                    self._backup_state["status"] = "done"
+                    self._backup_state["done_files"] = total_files
+                    self._backup_state["done_bytes"] = total_bytes
+                    self._backup_state["done_str"] = _fmt_bytes(total_bytes)
+                    self._backup_state["zip_size_str"] = _fmt_bytes(final_sz)
+                    self._backup_state["percent"] = 100
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+            except InterruptedError:
+                try:
+                    if tmp_zip.exists():
+                        tmp_zip.unlink()
+                except OSError:
+                    pass
+                with self._backup_lock:
+                    self._backup_state["status"] = "cancelled"
+                    self._backup_state["error"] = "Respaldo cancelado."
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+            except PermissionError:
+                try:
+                    if tmp_zip.exists():
+                        tmp_zip.unlink()
+                except OSError:
+                    pass
+                with self._backup_lock:
+                    self._backup_state["status"] = "error"
+                    self._backup_state["error"] = "Un archivo del mundo est\u00e1 bloqueado. Cierra el mundo en Minecraft e int\u00e9ntalo de nuevo."
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+            except Exception as exc:
+                try:
+                    if tmp_zip.exists():
+                        tmp_zip.unlink()
+                except OSError:
+                    pass
+                with self._backup_lock:
+                    self._backup_state["status"] = "error"
+                    self._backup_state["error"] = f"Error al crear respaldo: {exc}"
+                    self._backup_state["seq"] = int(self._backup_state.get("seq") or 0) + 1
+
+        threading.Thread(target=backup_worker, daemon=True, name="koda-world-backup").start()
+        return {"ok": True, "state": self.poll_world_backup()}
+
+    def toggle_datapack(
+        self,
+        source: str,
+        profile_id: str,
+        world_folder: str,
+        filename: str,
+        enabled: bool,
+    ) -> Dict[str, Any]:
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        world_dir = _safe_child_dir(g_dir / "saves", world_folder)
+        if world_dir is None or not world_dir.is_dir():
+            return {"ok": False, "error": "No se encontr\u00f3 el mundo."}
+        dp_dir = world_dir / "datapacks"
+        if not dp_dir.is_dir():
+            return {"ok": False, "error": "No existe la carpeta datapacks/."}
+        src_item = _safe_child_dir(dp_dir, filename)
+        if src_item is None or not src_item.exists():
+            return {"ok": False, "error": "No se encontr\u00f3 el datapack."}
+
+        cur_name = src_item.name
+        is_disabled = cur_name.lower().endswith(".disabled")
+        want_enabled = bool(enabled)
+        if want_enabled and is_disabled:
+            new_name = cur_name[:-9]
+        elif (not want_enabled) and (not is_disabled):
+            new_name = cur_name + ".disabled"
+        else:
+            return {"ok": True, "detail": self.get_world_detail(source, profile_id, world_folder)}
+
+        dst_item = _safe_child_dir(dp_dir, new_name)
+        if dst_item is None:
+            return {"ok": False, "error": "Nombre de destino inv\u00e1lido."}
+        if dst_item.exists():
+            return {"ok": False, "error": f"Ya existe '{new_name}' en datapacks/."}
+        try:
+            src_item.rename(dst_item)
+        except OSError as exc:
+            return {"ok": False, "error": f"No se pudo renombrar el datapack: {exc}"}
+
+        return {"ok": True, "detail": self.get_world_detail(source, profile_id, world_folder)}
+
+    def delete_datapack(
+        self,
+        source: str,
+        profile_id: str,
+        world_folder: str,
+        filename: str,
+    ) -> Dict[str, Any]:
+        import shutil as _shutil
+
+        g_dir, err = self._resolve_content_game_dir(source, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "Carpeta inv\u00e1lida."}
+        world_dir = _safe_child_dir(g_dir / "saves", world_folder)
+        if world_dir is None or not world_dir.is_dir():
+            return {"ok": False, "error": "No se encontr\u00f3 el mundo."}
+        dp_dir = world_dir / "datapacks"
+        if not dp_dir.is_dir():
+            return {"ok": False, "error": "No existe la carpeta datapacks/."}
+        target = _safe_child_dir(dp_dir, filename)
+        if target is None or not target.exists():
+            return {"ok": False, "error": "No se encontr\u00f3 el datapack."}
+        try:
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            elif target.is_dir():
+                _shutil.rmtree(target)
+            else:
+                return {"ok": False, "error": "Elemento no compatible."}
+        except OSError as exc:
+            return {"ok": False, "error": f"No se pudo eliminar el datapack: {exc}"}
+
+        return {"ok": True, "detail": self.get_world_detail(source, profile_id, world_folder)}

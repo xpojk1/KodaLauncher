@@ -716,6 +716,16 @@ function syncPlayButtons(busy) {
     const isBad = btn.dataset.bad === "1";
     btn.disabled = isBad || locked;
   });
+  const qpBtn = document.getElementById("qp-play-btn");
+  const qpLbl = document.getElementById("qp-play-label");
+  if (qpBtn) {
+    const isBad = qpBtn.dataset.bad === "1";
+    qpBtn.disabled = isBad || locked;
+  }
+  if (qpLbl) {
+    const lSt = (state.boot && state.boot.launch && state.boot.launch.status) || "";
+    qpLbl.textContent = !locked ? "Jugar" : lSt === "running" ? "En juego" : "Iniciando...";
+  }
 }
 
 function applyProfileSize(size) {
@@ -873,6 +883,13 @@ async function launchProfileDirect(source, profileId) {
     );
     syncPlayButtons(false);
     return;
+  }
+
+  if (state.api && typeof state.api.record_recent_profile === "function") {
+    try {
+      const rRes = await state.api.record_recent_profile(source, profileId);
+      if (rRes && rRes.ok && rRes.state) selRes.state = rRes.state;
+    } catch (_err) {}
   }
 
   state.boot = selRes.state;
@@ -1064,6 +1081,20 @@ function renderUnifiedHome() {
       });
       actWrap.appendChild(openBtn);
 
+      const favBtnMc = document.createElement("button");
+      const isFavMc = _qpGetFavId("minecraft") === p.raw_id;
+      favBtnMc.type = "button";
+      favBtnMc.className = "btn-fav-star" + (isFavMc ? " is-fav" : "");
+      favBtnMc.title = isFavMc
+        ? "Quitar favorito de Jugar rápido"
+        : "Fijar como favorito en Jugar rápido";
+      favBtnMc.innerHTML = _qpStarSvg(14, isFavMc);
+      favBtnMc.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleFavoriteProfile("minecraft", p.raw_id);
+      });
+      actWrap.appendChild(favBtnMc);
+
       list.appendChild(card);
     });
   } else {
@@ -1152,6 +1183,20 @@ function renderUnifiedHome() {
         openProfileModal("delete", p);
       });
       actWrap.appendChild(delBtn);
+
+      const favBtnKoda = document.createElement("button");
+      const isFavKoda = _qpGetFavId("koda") === p.id;
+      favBtnKoda.type = "button";
+      favBtnKoda.className = "btn-fav-star" + (isFavKoda ? " is-fav" : "");
+      favBtnKoda.title = isFavKoda
+        ? "Quitar favorito de Jugar rápido"
+        : "Fijar como favorito en Jugar rápido";
+      favBtnKoda.innerHTML = _qpStarSvg(14, isFavKoda);
+      favBtnKoda.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleFavoriteProfile("koda", p.id);
+      });
+      actWrap.appendChild(favBtnKoda);
 
       list.appendChild(card);
     });
@@ -2985,7 +3030,7 @@ function updateSkinClearance() {
     }
   });
 
-  const headEl = findSkinShowcaseEl();
+  const headEl = document.getElementById("right-rail-dock") || findSkinShowcaseEl();
   const activeViewEl = document.getElementById(activeId);
   if (!headEl || !activeViewEl) return;
 
@@ -3092,6 +3137,11 @@ function syncSkinShowcase() {
       _origSyncSkinShowcase();
     } catch (_err) {
     }
+  }
+  if (typeof renderQuickPlay === "function") {
+    try {
+      renderQuickPlay();
+    } catch (_err) {}
   }
   scheduleSkinClearance();
 }
@@ -4776,4 +4826,316 @@ window.addEventListener("focus", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) _kwCheckExternalChangesOnFocus();
+});
+
+/* === Acceso rapido Jugar + Favorito + Ultimos 3 usados === */
+const _qpState = {
+  armed: { minecraft: "", koda: "" },
+  menuOpen: false,
+  lastSig: "",
+  lastSrc: "",
+};
+
+function _qpStarSvg(size = 13, filled = false) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="${filled ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2.5 14.95 8.48 21.55 9.44 16.77 14.09 17.9 20.66 12 17.56 6.1 20.66 7.23 14.09 2.45 9.44 9.05 8.48 12 2.5"/></svg>`;
+}
+
+function _qpCaretSvg() {
+  return '<svg viewBox="0 0 20 20" width="13" height="13" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.08l3.71-3.85a.75.75 0 1 1 1.08 1.04l-4.25 4.4a.75.75 0 0 1-1.08 0l-4.25-4.4a.75.75 0 0 1 .02-1.06z" clip-rule="evenodd"/></svg>';
+}
+
+function _qpNormSource(src) {
+  return String(src || "").toLowerCase() === "minecraft" ? "minecraft" : "koda";
+}
+
+function _qpGetFavId(src) {
+  const s = _qpNormSource(src);
+  const favs = state.boot && state.boot.settings && state.boot.settings.favorite_profiles;
+  return favs && typeof favs[s] === "string" ? favs[s] : "";
+}
+
+function _qpGetRecentIds(src) {
+  const s = _qpNormSource(src);
+  const rec = state.boot && state.boot.settings && state.boot.settings.recent_profiles;
+  return rec && Array.isArray(rec[s]) ? rec[s].filter((x) => typeof x === "string" && x) : [];
+}
+
+function _qpCollectItems(src) {
+  const b = state.boot;
+  if (!b) return [];
+  const s = _qpNormSource(src);
+  if (s === "minecraft") {
+    const profs = (b.mc && b.mc.profiles) || [];
+    return profs.map((p) => {
+      const isBad = p.status === "missing_version" || p.status === "missing_parent";
+      const isMod = p.status === "ready_modded";
+      const meta = isMod
+        ? `Fabric \u00b7 ${p.inherits_from || ""}`
+        : p.status === "ready_vanilla" || p.status === "downloadable"
+          ? `Vanilla \u00b7 ${p.version_id || ""}`
+          : p.status === "dynamic"
+            ? "Versi\u00f3n din\u00e1mica"
+            : (p.notes || "No disponible");
+      return {
+        id: String(p.raw_id || ""),
+        name: String(p.name || p.raw_id || "Perfil"),
+        meta: String(meta),
+        bad: isBad,
+        badReason: String(p.notes || "Versi\u00f3n no disponible"),
+      };
+    });
+  }
+  const profs = b.koda_profiles || [];
+  return profs.map((p) => {
+    const ldr = typeof getKodaLoaderInfo === "function" ? getKodaLoaderInfo(p.id) : { loader: "vanilla" };
+    const isFabric = ldr && ldr.loader === "fabric";
+    const meta = isFabric
+      ? `Fabric \u00b7 ${p.version || ""}`
+      : `Vanilla \u00b7 ${p.version || "Aislada"}`;
+    return {
+      id: String(p.id || ""),
+      name: String(p.name || p.id || "Instancia"),
+      meta: String(meta),
+      bad: false,
+      badReason: "",
+    };
+  });
+}
+
+function _qpResolveViewData(src) {
+  const s = _qpNormSource(src);
+  const items = _qpCollectItems(s);
+  if (!items.length) return null;
+  const byId = new Map(items.map((it) => [it.id, it]));
+
+  const favId = _qpGetFavId(s);
+  const recentIds = _qpGetRecentIds(s).filter((id) => byId.has(id));
+  const activeProf =
+    s === "minecraft"
+      ? (typeof getSelectedMcProfile === "function" ? getSelectedMcProfile() : null)
+      : (state.boot && state.boot.selected_koda_profile) || null;
+  const activeId = activeProf ? String(s === "minecraft" ? activeProf.raw_id || "" : activeProf.id || "") : "";
+
+  let armedId = _qpState.armed[s] || "";
+  if (!byId.has(armedId)) {
+    armedId = "";
+    _qpState.armed[s] = "";
+  }
+
+  let targetId = "";
+  if (armedId) targetId = armedId;
+  else if (favId && byId.has(favId)) targetId = favId;
+  else if (recentIds.length) targetId = recentIds[0];
+  else if (activeId && byId.has(activeId)) targetId = activeId;
+  else targetId = items[0].id;
+
+  const target = byId.get(targetId) || items[0];
+
+  const ddIds = [];
+  const pushUnique = (id) => {
+    if (id && byId.has(id) && !ddIds.includes(id) && ddIds.length < 3) ddIds.push(id);
+  };
+  recentIds.forEach(pushUnique);
+  const hasRecents = ddIds.length > 0;
+  pushUnique(favId);
+  pushUnique(target.id);
+  pushUnique(activeId);
+  items.forEach((it) => pushUnique(it.id));
+
+  return {
+    source: s,
+    target,
+    isFav: Boolean(favId && target.id === favId),
+    favId: byId.has(favId) ? favId : "",
+    ddItems: ddIds.map((id) => byId.get(id)),
+    ddLabel: hasRecents ? "\u00daltimos 3 usados" : "Perfiles r\u00e1pidos",
+    totalCount: items.length,
+  };
+}
+
+function _qpCloseMenu() {
+  _qpState.menuOpen = false;
+  const menu = document.getElementById("qp-dd-menu");
+  const btn = document.getElementById("qp-dd-btn");
+  if (menu) menu.classList.add("hidden");
+  if (btn) {
+    btn.classList.remove("is-open");
+    btn.setAttribute("aria-expanded", "false");
+  }
+}
+
+async function toggleFavoriteProfile(source, profileId) {
+  if (!state.api || typeof state.api.set_favorite_profile !== "function") return;
+  const s = _qpNormSource(source);
+  const pid = String(profileId || "").trim();
+  const nextId = _qpGetFavId(s) === pid ? "" : pid;
+  try {
+    const res = await state.api.set_favorite_profile(s, nextId);
+    if (!res || !res.ok) return;
+    _qpState.armed[s] = nextId;
+    state.boot = res.state;
+    if (typeof renderAll === "function") renderAll();
+    else renderQuickPlay();
+  } catch (_err) {}
+}
+
+function renderQuickPlay() {
+  const card = document.getElementById("quick-play-card");
+  if (!card) return;
+  const activeAcct = state.boot && state.boot.active_account;
+  const SKIN_WIDE_MIN_WIDTH = 1520;
+  const canShowHere = state.activeView === "home" || window.innerWidth >= SKIN_WIDE_MIN_WIDTH;
+  if (!activeAcct || !canShowHere) {
+    card.classList.add("hidden");
+    _qpCloseMenu();
+    return;
+  }
+
+  const src = typeof getEffectiveSource === "function" ? _qpNormSource(getEffectiveSource()) : "minecraft";
+  const data = _qpResolveViewData(src);
+  if (!data) {
+    card.classList.add("hidden");
+    _qpCloseMenu();
+    _qpState.lastSig = "";
+    return;
+  }
+
+  if (_qpState.lastSrc && _qpState.lastSrc !== src) {
+    _qpState.menuOpen = false;
+  }
+  _qpState.lastSrc = src;
+
+  card.classList.remove("hidden");
+  const busy = Boolean(launchClickPending || (typeof isLaunchBusy === "function" && isLaunchBusy()));
+  const lSt = (state.boot && state.boot.launch && state.boot.launch.status) || "";
+  const playLabel = !busy ? "Jugar" : lSt === "running" ? "En juego" : "Iniciando...";
+  const showDd = data.ddItems.length > 1;
+  const sig = JSON.stringify({
+    src,
+    tid: data.target.id,
+    tname: data.target.name,
+    tmeta: data.target.meta,
+    bad: data.target.bad,
+    fav: data.isFav,
+    favId: data.favId,
+    dd: data.ddItems.map((x) => [x.id, x.name, x.meta]),
+    lbl: data.ddLabel,
+    busy,
+    pl: playLabel,
+    open: _qpState.menuOpen,
+  });
+
+  if (sig === _qpState.lastSig) return;
+  _qpState.lastSig = sig;
+
+  const metaCls = data.target.bad ? "qp-prof-meta err" : "qp-prof-meta";
+  const playTitle = data.target.bad
+    ? data.target.badReason
+    : `Jugar ${data.target.name} (${src === "minecraft" ? ".minecraft" : "KodaLauncher"})`;
+
+  card.innerHTML = `
+    <div class="qp-head">
+      <div class="qp-name-row">
+        <button id="qp-fav-btn" type="button" class="qp-fav-btn${data.isFav ? " is-fav" : ""}" title="${data.isFav ? "Quitar favorito" : "Fijar como favorito"}">${_qpStarSvg(13, data.isFav)}</button>
+        <span class="qp-prof-name" title="${escapeHtml(data.target.name)}">${escapeHtml(data.target.name)}</span>
+      </div>
+      <div class="${metaCls}" title="${escapeHtml(data.target.meta)}">${escapeHtml(data.target.meta)}</div>
+    </div>
+    <div class="qp-actions">
+      <button id="qp-play-btn" type="button" class="qp-play-btn" data-bad="${data.target.bad ? "1" : "0"}" title="${escapeHtml(playTitle)}" ${busy || data.target.bad ? "disabled" : ""}>
+        ${typeof playIconSvg === "function" ? playIconSvg() : ""}
+        <span id="qp-play-label">${escapeHtml(playLabel)}</span>
+      </button>
+      ${
+        showDd
+          ? `<button id="qp-dd-btn" type="button" class="qp-dd-btn${_qpState.menuOpen ? " is-open" : ""}" title="\u00daltimos 3 perfiles usados" aria-haspopup="menu" aria-expanded="${_qpState.menuOpen ? "true" : "false"}">${_qpCaretSvg()}</button>`
+          : ""
+      }
+    </div>
+    ${
+      showDd
+        ? `<div id="qp-dd-menu" class="qp-dd-menu${_qpState.menuOpen ? "" : " hidden"}" role="menu">
+             <div class="qp-dd-label">${escapeHtml(data.ddLabel)}</div>
+             ${data.ddItems
+               .map((it) => {
+                 const isSel = it.id === data.target.id;
+                 const isF = Boolean(data.favId && it.id === data.favId);
+                 return `<button type="button" class="qp-dd-item${isSel ? " is-selected" : ""}" data-pid="${escapeHtml(it.id)}" role="menuitem">
+                   <div class="qp-dd-item-txt">
+                     <span class="qp-dd-item-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+                     <span class="qp-dd-item-meta">${escapeHtml(it.meta)}</span>
+                   </div>
+                   ${isF ? '<span class="qp-dd-star" title="Favorito">\u2605</span>' : ""}
+                   ${isSel ? '<span class="qp-dd-check" title="Seleccionado">\u2713</span>' : ""}
+                 </button>`;
+               })
+               .join("")}
+           </div>`
+        : ""
+    }
+  `;
+
+  const favBtn = card.querySelector("#qp-fav-btn");
+  if (favBtn) {
+    favBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleFavoriteProfile(src, data.target.id);
+    });
+  }
+
+  const playBtn = card.querySelector("#qp-play-btn");
+  if (playBtn) {
+    playBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _qpCloseMenu();
+      launchProfileDirect(src, data.target.id);
+    });
+  }
+
+  const ddBtn = card.querySelector("#qp-dd-btn");
+  const ddMenu = card.querySelector("#qp-dd-menu");
+  if (ddBtn && ddMenu) {
+    ddBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _qpState.menuOpen = !_qpState.menuOpen;
+      ddMenu.classList.toggle("hidden", !_qpState.menuOpen);
+      ddBtn.classList.toggle("is-open", _qpState.menuOpen);
+      ddBtn.setAttribute("aria-expanded", _qpState.menuOpen ? "true" : "false");
+    });
+    ddMenu.addEventListener("click", (e) => e.stopPropagation());
+    ddMenu.querySelectorAll(".qp-dd-item").forEach((itemBtn) => {
+      itemBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pid = itemBtn.dataset.pid || "";
+        _qpState.armed[src] = pid;
+        _qpState.menuOpen = false;
+        _qpState.lastSig = "";
+        renderQuickPlay();
+      });
+    });
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (!_qpState.menuOpen) return;
+  const card = document.getElementById("quick-play-card");
+  if (!card || !card.contains(e.target)) {
+    _qpCloseMenu();
+    _qpState.lastSig = "";
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && _qpState.menuOpen) {
+    _qpCloseMenu();
+    _qpState.lastSig = "";
+  }
+});
+
+let _qpResizeTimer = null;
+window.addEventListener("resize", () => {
+  if (_qpResizeTimer) clearTimeout(_qpResizeTimer);
+  _qpResizeTimer = setTimeout(() => {
+    renderQuickPlay();
+  }, 120);
 });

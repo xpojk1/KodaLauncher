@@ -816,6 +816,8 @@ class WebBridge:
             "show_old_versions": bool(self._settings.get("show_old_versions", False)),
             "profile_ram_overrides": self._get_ram_overrides(),
             "profile_loaders": self._get_profile_loaders(),
+            "favorite_profiles": self._get_favorite_profiles(),
+            "recent_profiles": self._get_recent_profiles(),
         }
 
         with self._lock:
@@ -1171,6 +1173,68 @@ class WebBridge:
             mb = max(512, min(int(ram_mb), self._max_ram_gb * 1024))
             data[key] = mb
         self._settings.set("profile_ram_overrides", data, auto_save=auto_save)
+
+    def _get_favorite_profiles(self) -> Dict[str, str]:
+        raw = self._settings.get("favorite_profiles")
+        out = {"minecraft": "", "koda": ""}
+        if isinstance(raw, dict):
+            for k in ("minecraft", "koda"):
+                v = raw.get(k)
+                if isinstance(v, str):
+                    out[k] = v.strip()
+        return out
+
+    def _get_recent_profiles(self) -> Dict[str, List[str]]:
+        raw = self._settings.get("recent_profiles")
+        out: Dict[str, List[str]] = {"minecraft": [], "koda": []}
+        if isinstance(raw, dict):
+            for k in ("minecraft", "koda"):
+                vals = raw.get(k)
+                if isinstance(vals, list):
+                    seen: List[str] = []
+                    for item in vals:
+                        s = str(item or "").strip()
+                        if s and s not in seen:
+                            seen.append(s)
+                        if len(seen) >= 3:
+                            break
+                    out[k] = seen
+        return out
+
+    def _record_recent_profile(self, source: str, profile_id: str, *, auto_save: bool = True) -> None:
+        src = "minecraft" if str(source).lower() == "minecraft" else "koda"
+        pid = str(profile_id or "").strip()
+        if not pid:
+            return
+        data = self._get_recent_profiles()
+        cur = [x for x in data.get(src, []) if x != pid]
+        cur.insert(0, pid)
+        data[src] = cur[:3]
+        self._settings.set("recent_profiles", data, auto_save=auto_save)
+
+    def set_favorite_profile(self, source: str, profile_id: str = "") -> Dict[str, Any]:
+        src = "minecraft" if str(source).lower() == "minecraft" else "koda"
+        pid = str(profile_id or "").strip()
+        if pid:
+            if src == "minecraft":
+                if self._find_mc_profile(pid) is None:
+                    return {"ok": False, "error": "No se encontr\u00f3 el perfil de .minecraft."}
+            else:
+                profs = self._pm.get_profiles() if not self._pm.load_error else []
+                if not any(str(p.get("id") or "") == pid for p in profs):
+                    return {"ok": False, "error": "No se encontr\u00f3 la instancia de KodaLauncher."}
+        favs = self._get_favorite_profiles()
+        favs[src] = pid
+        self._settings.set("favorite_profiles", favs, auto_save=True)
+        return {"ok": True, "state": self._build_state_dict()}
+
+    def record_recent_profile(self, source: str, profile_id: str) -> Dict[str, Any]:
+        src = "minecraft" if str(source).lower() == "minecraft" else "koda"
+        pid = str(profile_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "Perfil inv\u00e1lido."}
+        self._record_recent_profile(src, pid, auto_save=True)
+        return {"ok": True, "state": self._build_state_dict()}
 
     def get_fabric_game_versions(self) -> Dict[str, Any]:
         if not hasattr(self, "_fabric_games_cache"):

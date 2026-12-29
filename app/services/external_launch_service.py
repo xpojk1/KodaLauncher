@@ -1,4 +1,4 @@
-﻿"""
+"""
 Constructor de LaunchPlan para perfiles externos de .minecraft (vanilla y modloaders con inheritsFrom).
 
 - Solo lectura sobre versions/, libraries/, assets/ y launcher_*.json de .minecraft.
@@ -548,6 +548,33 @@ def prepare_external_command(
         "classpath_separator": os.pathsep,
         "classpath": classpath,
     }
+
+    # Koda legacy fix (auth_session + assets + lang)
+    if "auth_session" not in placeholders:
+        _k_at = str(placeholders.get("auth_access_token") or "")
+        _k_au = str(placeholders.get("auth_uuid") or "")
+        placeholders["auth_session"] = (
+            f"token:{_k_at}:{_k_au}" if (_k_at and _k_at not in ("0", "-")) else (_k_at or "-")
+        )
+    try:
+        from app.services.launch_service import (
+            _ensure_legacy_options_lang as _k_fix_lang,
+            _materialize_legacy_assets as _k_mat_assets,
+        )
+        _k_gdir = Path(placeholders["game_directory"])
+        _k_assets = Path(placeholders["assets_root"])
+        _k_idx_id = str(placeholders.get("assets_index_name") or "")
+        _k_idx_path = _k_assets / "indexes" / f"{_k_idx_id}.json"
+        if _k_idx_id and _k_idx_path.is_file():
+            _k_ga = _k_mat_assets(_k_idx_path, _k_assets / "objects", _k_assets, _k_gdir, _k_idx_id)
+            placeholders["game_assets"] = str(_k_ga.resolve())
+        _k_cp = [x for x in str(placeholders.get("classpath") or "").split(os.pathsep) if x]
+        if _k_cp:
+            _k_jar = Path(_k_cp[-1])
+            if _k_jar.suffix.lower() == ".jar" and _k_jar.is_file():
+                _k_fix_lang(_k_gdir, _k_jar)
+    except Exception:
+        pass
     features: Dict[str, bool] = {
         "is_demo_user": False,
         "has_custom_resolution": eff_resolution is not None,

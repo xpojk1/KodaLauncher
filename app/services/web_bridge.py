@@ -266,6 +266,7 @@ class WebBridge:
             out = dict(self._launch)
             out["new_lines"] = new_lines
             out["total_lines"] = total
+            out["mc_scan_seq"] = getattr(self, "_mc_scan_seq", 0)
             return out
 
     def clear_log(self) -> Dict[str, Any]:
@@ -1094,7 +1095,7 @@ class WebBridge:
                 ram_tag = "RAM perfil" if ram_is_custom else "RAM global"
                 self._append_log(f"[Koda] Perfil: {display_name} | {ram_tag}: {ram_mb} MB")
 
-                if prof is not None and prof.status != "dynamic":
+                if prof is not None and prof.status not in ("dynamic", "downloadable"):
                     plan = prepare_external_command(
                         prof,
                         self._mc_scan.mc_dir,
@@ -1105,7 +1106,11 @@ class WebBridge:
                     )
                     safe_ver = prof.version_id.replace("/", "_")
                 else:
-                    if prof is not None and prof.status == "dynamic":
+                    if prof is not None and prof.status == "downloadable":
+                        target_vid = prof.version_id
+                        target_dir = prof.game_dir
+                        self._append_log(f"[Koda] Descargando/verificando Vanilla {target_vid} para .minecraft...")
+                    elif prof is not None and prof.status == "dynamic":
                         req = urllib.request.Request(MOJANG_MANIFEST_URL, headers={"User-Agent": f"KodaLauncher/{APP_VERSION}"})
                         with urllib.request.urlopen(req, timeout=15) as resp:
                             mdata = json.loads(resp.read().decode("utf-8"))
@@ -1132,15 +1137,30 @@ class WebBridge:
                         )
                         safe_ver = plan.version_id.replace("/", "_")
                     else:
+                        target_rt_root = (
+                            self._mc_scan.mc_dir
+                            if (prof is not None and self._mc_scan and self._mc_scan.mc_dir)
+                            else self._runtime_root
+                        )
                         plan = prepare_and_build_command(
                             target_vid,
-                            runtime_root=self._runtime_root,
+                            runtime_root=target_rt_root,
                             game_dir=target_dir,
                             max_memory_mb=ram_mb,
                             resolution=res_tuple,
                             **auth_kwargs,
                         )
                         safe_ver = target_vid.replace("/", "_")
+                        if prof is not None and prof.status == "downloadable":
+                            try:
+                                _mc_root = self._mc_scan.mc_dir if (self._mc_scan and self._mc_scan.mc_dir) else None
+                                self._mc_scan = scan_minecraft_dir(_mc_root) if _mc_root else scan_minecraft_dir()
+                                with self._lock:
+                                    self._mc_scan_seq = getattr(self, "_mc_scan_seq", 0) + 1
+                                self._append_log("[Koda] Perfil .minecraft actualizado en disco.")
+                            except Exception as _re_exc:
+                                self._append_log(f"[Koda] Aviso re-escaneo: {_re_exc}")
+
 
                 dt = time.time() - t0
                 bits = "64-bit" if plan.java_runtime.is_64bit else "32-bit"

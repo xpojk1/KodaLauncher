@@ -998,8 +998,10 @@ function renderUnifiedHome() {
         ? `Fabric \u00b7 Base ${p.inherits_from}${ramTag}`
         : p.status === "ready_vanilla"
           ? `Vanilla \u00b7 ${p.version_id}${ramTag}`
-          : p.status === "dynamic"
-            ? `Versi\u00f3n din\u00e1mica oficial${ramTag}`
+          : p.status === "downloadable"
+            ? `Vanilla \u00b7 ${p.version_id} (se descargar\u00e1 al jugar)${ramTag}`
+            : p.status === "dynamic"
+              ? `Versi\u00f3n din\u00e1mica oficial${ramTag}`
             : p.notes;
 
       const card = document.createElement("div");
@@ -1988,6 +1990,7 @@ function startLogPolling() {
     if (!state.api) return;
     try {
       const p = await state.api.poll_launch(state.logOffset);
+      _kodaCheckMcScanSeq(p);
       if (!p) return;
       renderLaunchState(p);
       if (p.total_lines < state.logOffset) {
@@ -3462,3 +3465,53 @@ function openMcDeleteModal(profile) {
 }
 
 
+
+/* Auto-refresh de perfiles .minecraft tras terminar descarga */
+let _kodaLastMcScanSeq = 0;
+let _kodaMcRefreshInFlight = false;
+let _kodaPrevBusy = false;
+let _kodaPrevRunning = false;
+
+async function _kodaCheckMcScanSeq(pollData) {
+  if (!pollData) return;
+  const seq = typeof pollData.mc_scan_seq === "number" ? pollData.mc_scan_seq : _kodaLastMcScanSeq;
+  const busyEnded = _kodaPrevBusy && !pollData.busy;
+  const runEnded = _kodaPrevRunning && !pollData.running;
+  _kodaPrevBusy = Boolean(pollData.busy);
+  _kodaPrevRunning = Boolean(pollData.running);
+
+  const hasPendingDl = Boolean(
+    state.boot &&
+    state.boot.mc &&
+    Array.isArray(state.boot.mc.profiles) &&
+    state.boot.mc.profiles.some((p) => p.status === "downloadable")
+  );
+  const needRefresh = seq > _kodaLastMcScanSeq || ((busyEnded || runEnded) && hasPendingDl);
+  if (!needRefresh || _kodaMcRefreshInFlight) return;
+
+  _kodaMcRefreshInFlight = true;
+  try {
+    if (state.api && typeof state.api.rescan_minecraft === "function") {
+      const res = await state.api.rescan_minecraft();
+      if (res && res.ok && res.state) {
+        state.boot = res.state;
+        if (seq > _kodaLastMcScanSeq) _kodaLastMcScanSeq = seq;
+        const homeEl = document.getElementById("view-home");
+        const onHome = state.activeView === "home" || (homeEl && homeEl.classList.contains("active"));
+        if (onHome && typeof renderUnifiedHome === "function") {
+          renderUnifiedHome();
+        } else if (
+          state.activeView === "instance" &&
+          typeof instanceState !== "undefined" &&
+          instanceState.source === "minecraft" &&
+          typeof renderInstanceView === "function"
+        ) {
+          renderInstanceView();
+        }
+      }
+    }
+  } catch (_err) {
+  } finally {
+    _kodaMcRefreshInFlight = false;
+  }
+}

@@ -2560,11 +2560,27 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && _mpModal && !_mpModal.classList.contains("hidden")) _mpModal.classList.add("hidden"); });
   $("nav-settings").addEventListener("click", () => setView("settings"));
 
+async function _kodaOnSourceChanged(res) {
+  if (state.activeView === "worlds" && typeof _kwLoadOverview === "function") {
+    const nextSrc =
+      (res && res.state && res.state.settings && res.state.settings.profile_source) ||
+      (state.boot && state.boot.settings && state.boot.settings.profile_source) ||
+      (typeof getEffectiveSource === "function" ? getEffectiveSource() : "minecraft");
+    _kwState.source = nextSrc;
+    _kwState.profileId = "";
+    _kwState.selectedWorld = "";
+    _kwState.selectedDetail = null;
+    if (typeof _kwClearBackupNotice === "function") _kwClearBackupNotice();
+    await _kwLoadOverview(nextSrc);
+  }
+}
+
   $("source-mc").addEventListener("click", async () => {
     const res = await state.api.set_profile_source("minecraft");
     if (res && res.ok) {
       state.boot = res.state;
       renderAll();
+      await _kodaOnSourceChanged(res);
     }
   });
   $("source-koda").addEventListener("click", async () => {
@@ -2572,6 +2588,7 @@ function bindEvents() {
     if (res && res.ok) {
       state.boot = res.state;
       renderAll();
+      await _kodaOnSourceChanged(res);
     }
   });
 
@@ -4103,7 +4120,9 @@ async function _kwSelectWorld(folderName, silent = false) {
   }
 }
 
+let _kwReqSeq = 0;
 async function _kwLoadOverview(forcedSource = "") {
+  const reqSeq = ++_kwReqSeq;
   if (forcedSource === "minecraft" || forcedSource === "koda") {
     _kwState.source = forcedSource;
   }
@@ -4112,6 +4131,7 @@ async function _kwLoadOverview(forcedSource = "") {
   if (dirEl) dirEl.textContent = "Cargando...";
   try {
     const res = await state.api.list_content_overview(_kwState.source, _kwState.profileId);
+    if (reqSeq !== _kwReqSeq) return;
     if (!res || !res.ok) {
       if (dirEl) dirEl.textContent = (res && res.error) || "Error leyendo carpeta.";
       return;

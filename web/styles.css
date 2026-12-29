@@ -3293,3 +3293,16 @@ transition: opacity 0.16s ease, transform 0.16s ease;
   font-size: 13px;
 }
 .kw-source-seg { display: none !important; }
+.kw-backups-card { padding: 18px 20px; }
+.kw-backups-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  margin-top: 8px;
+}
+.kw-backups-meta { font-size: 12px; color: var(--text-muted, #9aa0b4); white-space: nowrap; }

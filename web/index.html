@@ -264,6 +264,7 @@
             <button id="kw-tab-worlds" class="seg-btn active" type="button" role="tab">Mundos <span id="kw-cnt-worlds" class="kw-cnt">0</span></button>
             <button id="kw-tab-shaders" class="seg-btn" type="button" role="tab">Shaders <span id="kw-cnt-shaders" class="kw-cnt">0</span></button>
             <button id="kw-tab-resourcepacks" class="seg-btn" type="button" role="tab">Resource Packs <span id="kw-cnt-rp" class="kw-cnt">0</span></button>
+            <button id="kw-tab-backups" class="seg-btn" type="button" role="tab">Respaldos <span id="kw-cnt-backups" class="kw-cnt">0</span></button>
           </div>
           <button id="kw-open-active-folder" class="btn-ghost-sm kw-open-btn" type="button">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -302,6 +303,17 @@
               <div class="kw-pack-banner-title">Resource Packs instalados (<code>resourcepacks/</code>)</div>
               <div class="kw-pack-banner-sub">Arrastra tus paquetes de texturas <code>.zip</code> o carpetas aqu&iacute;.</div>
             </div>
+        </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                  <select id="kw-backup-world-select" class="select-sm" title="Mundo a respaldar"></select>
+                  <button id="kw-backups-run-btn" class="btn-primary-sm" type="button">Respaldar ahora</button>
+                  <button id="kw-backups-open-btn" class="btn-ghost-sm" type="button">Abrir backups/</button>
+                </div>
+              </div>
+              <div id="kw-backups-progress-slot"></div>
+              <div id="kw-backups-all-list"></div>
+            </div>
+          </div>
             <button id="kw-open-rp-btn" class="btn-primary-sm kw-open-btn" type="button">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
               <span>Abrir carpeta de Resource Packs</span>
@@ -310,6 +322,15 @@
           <div id="kw-rp-list" class="kw-packs-list"></div>
         </div>
               </div>
+
+          <div id="kw-panel-backups" class="kw-panel">
+            <div class="glass-card kw-backups-card">
+              <div class="kw-backup-head" style="margin-bottom:12px">
+                <div>
+                  <h3 class="card-title" style="margin:0">Respaldos (.zip)</h3>
+                  <div id="kw-backups-dir-label" class="kw-dir-sub"></div>
+                </div>
+          </div>
       </section>
       <section id="view-settings" class="view">
           <div class="section-hdr">

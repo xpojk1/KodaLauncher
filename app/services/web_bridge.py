@@ -2055,6 +2055,44 @@ class WebBridge:
             self._backup_cancel = False
             self._backup_state = {"status": "idle", "seq": 0}
 
+    def list_all_backups(self, source: str = "", profile_id: str = "") -> Dict[str, Any]:
+        src = str(source or self._settings.get("profile_source") or "minecraft").lower()
+        if src not in ("minecraft", "koda"):
+            src = "minecraft"
+        g_dir, err = self._resolve_content_game_dir(src, profile_id)
+        if err or g_dir is None:
+            return {"ok": False, "error": err or "No se pudo resolver la carpeta."}
+        backups_dir = g_dir / "backups"
+        items = []
+        if backups_dir.is_dir():
+            try:
+                rows = []
+                for p in backups_dir.iterdir():
+                    if not p.is_file() or p.suffix.lower() != ".zip":
+                        continue
+                    try:
+                        st = p.stat()
+                        rows.append((st.st_mtime, {
+                            "name": p.name,
+                            "size_bytes": st.st_size,
+                            "size_str": _fmt_bytes(st.st_size),
+                            "created_str": _fmt_ts_local(st.st_mtime),
+                        }))
+                    except OSError:
+                        continue
+                rows.sort(key=lambda x: x[0], reverse=True)
+                items = [x[1] for x in rows]
+            except OSError:
+                items = []
+        return {
+            "ok": True,
+            "source": src,
+            "game_dir": str(g_dir),
+            "backups_dir": str(backups_dir),
+            "count": len(items),
+            "items": items,
+        }
+
     def poll_world_backup(self) -> Dict[str, Any]:
         self._ensure_backup_attrs()
         with self._backup_lock:

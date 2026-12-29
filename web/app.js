@@ -3721,6 +3721,7 @@ function _kwSetTab(tab) {
     ["shaders", "kw-tab-shaders", "kw-panel-shaders", "Abrir carpeta Shaders"],
     ["resourcepacks", "kw-tab-resourcepacks", "kw-panel-resourcepacks", "Abrir carpeta Resource Packs"],
   ];
+  map.push(["backups", "kw-tab-backups", "kw-panel-backups", "Abrir carpeta backups"]);
   map.forEach(([key, btnId, pnlId, lbl]) => {
     const b = document.getElementById(btnId);
     const p = document.getElementById(pnlId);
@@ -3731,6 +3732,17 @@ function _kwSetTab(tab) {
       if (openLbl) openLbl.textContent = lbl;
     }
   });
+  const pBkp = document.getElementById("kw-panel-backups");
+  const pRp = document.getElementById("kw-panel-resourcepacks");
+  const pSh = document.getElementById("kw-panel-shaders");
+  const pW = document.getElementById("kw-panel-worlds");
+  if (tab === "backups") {
+    [pW, pSh, pRp].forEach((el) => el && el.classList.remove("active"));
+    if (pBkp) pBkp.classList.add("active");
+  } else if (pBkp) {
+    pBkp.classList.remove("active");
+  }
+    if (tab === "backups") _kwLoadAllBackups();
 }
 
 function _kwUpdateSrcButtons() {
@@ -3814,6 +3826,49 @@ function _kwScheduleBackupNoticeClear(ms = 7000) {
       _kwRenderBackupUI();
     }
   }, ms);
+}
+
+
+async function _kwLoadAllBackups() {
+  const listEl = document.getElementById("kw-backups-all-list");
+  const dirLbl = document.getElementById("kw-backups-dir-label");
+  const sel = document.getElementById("kw-backup-world-select");
+  const cntEl = document.getElementById("kw-cnt-backups");
+  if (!listEl || !state.api || typeof state.api.list_all_backups !== "function") return;
+
+  const worlds = (_kwState.data && _kwState.data.worlds) || [];
+  if (sel) {
+    sel.innerHTML = worlds.length
+      ? worlds.map((w) => `<option value="${escapeHtml(w.folder)}">${escapeHtml(w.name || w.folder)} (${escapeHtml(w.folder)})</option>`).join("")
+      : `<option value="">Sin mundos en saves/</option>`;
+    if (_kwState.selectedWorld && worlds.some((w) => w.folder === _kwState.selectedWorld)) {
+      sel.value = _kwState.selectedWorld;
+    }
+  }
+
+  listEl.innerHTML = `<div class="kw-empty-list">Cargando respaldos...</div>`;
+  const res = await state.api.list_all_backups(_kwState.source, _kwState.profileId);
+  if (!res || !res.ok) {
+    listEl.innerHTML = `<div class="kw-empty-list">${escapeHtml((res && res.error) || "No se pudieron leer los respaldos.")}</div>`;
+    return;
+  }
+  if (dirLbl) dirLbl.textContent = res.backups_dir || "";
+  if (cntEl) cntEl.textContent = String(res.count || 0);
+
+  const items = res.items || [];
+  if (!items.length) {
+    listEl.innerHTML = `<div class="kw-empty-list">No hay respaldos .zip en <code>backups/</code> todav&iacute;a. Selecciona un mundo arriba y pulsa <strong>Respaldar ahora</strong>.</div>`;
+    return;
+  }
+  listEl.innerHTML = items
+    .map(
+      (it) => `
+      <div class="kw-backups-row">
+        <div class="kw-dp-name" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+        <div class="kw-backups-meta">${escapeHtml(it.created_str || "—")} &middot; ${escapeHtml(it.size_str || "0 B")}</div>
+      </div>`
+    )
+    .join("");
 }
 
 function _kwRenderBackupUI() {
@@ -4340,11 +4395,25 @@ function _kodaInitWorldsAndOldVersions() {
   if (tabW) tabW.addEventListener("click", () => { _kwSetTab("worlds"); _kwRenderBackupUI(); });
   if (tabS) tabS.addEventListener("click", () => { _kwSetTab("shaders"); _kwRenderBackupUI(); });
   if (tabR) tabR.addEventListener("click", () => { _kwSetTab("resourcepacks"); _kwRenderBackupUI(); });
+  const tabB = document.getElementById("kw-tab-backups");
+  if (tabB) tabB.addEventListener("click", () => { _kwSetTab("backups"); _kwRenderBackupUI(); });
+  const bkpOpenBtn = document.getElementById("kw-backups-open-btn");
+  if (bkpOpenBtn) bkpOpenBtn.addEventListener("click", () => state.api.open_content_folder(_kwState.source, _kwState.profileId, "backups", ""));
+  const bkpRunBtn = document.getElementById("kw-backups-run-btn");
+  if (bkpRunBtn) {
+    bkpRunBtn.addEventListener("click", async () => {
+      const sel = document.getElementById("kw-backup-world-select");
+      const folder = sel ? sel.value : _kwState.selectedWorld;
+      if (!folder) return;
+      await _kwStartBackup(folder);
+      _kwStartBackupPolling();
+    });
+  }
 
   const openAct = document.getElementById("kw-open-active-folder");
   if (openAct) {
     openAct.addEventListener("click", () => {
-      const kind = _kwState.tab === "worlds" ? "saves" : _kwState.tab;
+      const kind = _kwState.tab === "worlds" ? "saves" : (_kwState.tab === "backups" ? "backups" : _kwState.tab);
       state.api.open_content_folder(_kwState.source, _kwState.profileId, kind, "");
     });
   }

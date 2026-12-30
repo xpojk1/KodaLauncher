@@ -38,3 +38,5 @@ dist/
 *.spec
 KodaLauncher.exe
 accounts.json
+
+_archive/

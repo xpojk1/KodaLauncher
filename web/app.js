@@ -2065,6 +2065,12 @@ function renderSettings() {
         const res = await state.api.remove_account(acc.uuid);
         if (res && res.ok) {
           state.boot = res.state;
+          if (!state.boot.active_account) {
+            skinCtrl.uuid = null;
+            delete skinCtrl.cache[acc.uuid];
+            const box = $("skin-showcase");
+            if (box) box.classList.add("hidden");
+          }
           renderAll();
         }
       });
@@ -2095,6 +2101,7 @@ function renderAll() {
   renderInstallations();
   renderModsView();
   renderSettings();
+  if (typeof syncSkinShowcase === "function") syncSkinShowcase();
 }
 
 async function loadJavas() {
@@ -2568,7 +2575,9 @@ async function openMsLogin() {
       clearInterval(state.msPollTimer);
       $("modal-ms-login").classList.add("hidden");
       state.boot = await state.api.get_bootstrap();
+      skinCtrl.uuid = null;
       renderAll();
+      if (typeof syncSkinShowcase === "function") syncSkinShowcase();
     } else if (st.status === "error") {
       clearInterval(state.msPollTimer);
       $("ms-status-text").textContent = st.error || "No se pudo iniciar sesi\u00f3n.";
@@ -2639,6 +2648,12 @@ async function _kodaOnSourceChanged(res) {
 
   $("acct-trigger").addEventListener("click", (e) => {
     e.stopPropagation();
+    const accts = (state.boot && state.boot.accounts) || [];
+    if (!accts.length) {
+      closeAllMenus(null);
+      openMsLogin();
+      return;
+    }
     const menu = $("acct-menu");
     const wasHidden = menu.classList.contains("hidden");
     closeAllMenus(wasHidden ? menu : null);
@@ -2646,6 +2661,7 @@ async function _kodaOnSourceChanged(res) {
   });
   $("acct-manage-btn").addEventListener("click", () => {
     $("acct-menu").classList.add("hidden");
+    setSettingsTab("accounts", false);
     setView("settings");
   });
 
@@ -3132,18 +3148,27 @@ function updateSkinClearance() {
 }
 
 function syncSkinShowcase() {
+  const active = state.boot && state.boot.active_account;
+  const box = $("skin-showcase");
+  if (!active) {
+    skinCtrl.uuid = null;
+    if (box) box.classList.add("hidden");
+  }
   if (typeof _origSyncSkinShowcase === "function") {
     try {
       _origSyncSkinShowcase();
     } catch (_err) {
     }
   }
+  if (!active && box) box.classList.add("hidden");
   if (typeof renderQuickPlay === "function") {
     try {
       renderQuickPlay();
     } catch (_err) {}
   }
-  scheduleSkinClearance();
+  if (active && typeof scheduleSkinClearance === "function") {
+    scheduleSkinClearance();
+  }
 }
 
 function initKodaNavAndSkinFix() {

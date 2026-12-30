@@ -33,14 +33,27 @@
           <span>Inicio</span>
         </button>
 
-        <button id="nav-installations" class="nav-btn" type="button">
+        
+
+        <button id="nav-modpacks" class="nav-btn" type="button">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/>
-            <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+            <line x1="12" y1="22.08" x2="12" y2="12"/>
           </svg>
-          <span>Instalaciones</span>
+          <span>Modpacks</span>
         </button>
+      <button id="nav-worlds" class="nav-btn" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M3.6 9h16.8M3.6 15h16.8"/>
+          <path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>
+        </svg>
+        <span>Mundos</span>
+      </button>
       </nav>
+
+      <div id="sidebar-instance-nav" class="sidebar-cascade hidden" aria-label="Contenido de la instancia"></div>
 
       <div class="sidebar-bottom">
         <button id="nav-settings" class="nav-btn nav-gear" type="button" title="Configuraci&oacute;n">
@@ -57,9 +70,19 @@
     <div class="main-area">
       <!-- Barra superior limpia -->
       <header class="topbar">
-        <div class="segmented" role="tablist" aria-label="Fuente de perfiles">
+        <div class="topbar-nav-cluster">
+          <div class="nav-hist-group" role="group" aria-label="Navegación">
+            <button id="nav-back-btn" class="nav-hist-btn" type="button" title="Atrás (Alt+← o botón lateral del mouse)" aria-label="Atrás" disabled>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <button id="nav-fwd-btn" class="nav-hist-btn" type="button" title="Adelante (Alt+→ o botón lateral del mouse)" aria-label="Adelante" disabled>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
+          <div class="segmented" role="tablist" aria-label="Fuente de perfiles">
           <button id="source-mc" class="seg-btn" type="button">.minecraft</button>
           <button id="source-koda" class="seg-btn" type="button">KodaLauncher</button>
+        </div>
         </div>
 
         <div class="acct-wrap">
@@ -80,8 +103,10 @@
             <button id="acct-manage-btn" class="menu-link" type="button">Administrar cuentas...</button>
           </div>
 
-          <!-- Cabeza 3D interactiva debajo del selector de cuenta -->
-          <div id="skin-showcase" class="skin-showcase hidden">
+          <!-- Dock lateral derecho: cabeza 3D + acceso rapido Jugar -->
+          <div id="right-rail-dock" class="right-rail-dock">
+            <!-- Cabeza 3D interactiva debajo del selector de cuenta -->
+            <div id="skin-showcase" class="skin-showcase hidden">
             <div id="skin-stage" class="skin-stage" title="Arrastra para girar (doble clic para centrar)">
               <div id="skin-cube" class="skin-cube">
                 <div class="cube-layer cube-inner">
@@ -104,6 +129,9 @@
               <div class="skin-floor-shadow" aria-hidden="true"></div>
             </div>
           </div>
+
+            <div id="quick-play-card" class="qp-card hidden" aria-label="Acceso rápido para jugar"></div>
+          </div>
         </div>
       </header>
 
@@ -111,6 +139,10 @@
       <main class="content">
         <!-- INICIO: Una tarjeta principal limpia -->
         <section id="view-home" class="view view-home active">
+          <div id="home-unified" data-legacy-play-id="play-btn" data-legacy-log-id="log-toggle-btn"></div>
+          <div id="home-launch-slot"></div>
+          <div id="legacy-home-holder" class="hidden">
+
           <div id="hero-card" class="glass-card hero-card">
             <div class="hero-glow" aria-hidden="true"></div>
 
@@ -167,21 +199,139 @@
             </div>
           </div>
 
+        
+</div>
         </section>
 
         <!-- INSTALACIONES -->
-        <section id="view-installations" class="view">
-          <div class="section-hdr">
-            <div>
-              <h1 id="inst-title" class="page-title">Instalaciones</h1>
-            </div>
-            <div id="inst-actions" class="hdr-actions"></div>
-          </div>
-          <div id="inst-list" class="inst-list"></div>
+        <section id="view-instance" class="view">
+          <div id="instance-view-root"></div>
+          <div id="instance-launch-slot"></div>
         </section>
 
         <!-- CONFIGURACION -->
-        <section id="view-settings" class="view">
+        <section id="view-modpacks" class="view">
+          <div class="section-hdr">
+            <div>
+              <h1 class="page-title">Explorar Modpacks</h1>
+              <p class="card-desc" style="margin-top:4px">Descubre modpacks de Modrinth por versi&oacute;n, loader y categor&iacute;a.</p>
+            </div>
+            <div class="hdr-actions">
+              <button id="mp-refresh-btn" class="btn-ghost-sm" type="button">Actualizar</button>
+            </div>
+          </div>
+
+          <div class="glass-card mp-filter-card">
+            <div class="mp-filter-top">
+              <input id="mp-search-input" class="text-input mp-search-input" type="text" placeholder="Buscar modpacks (ej. Better MC, Create, Optimization...)" />
+              <button id="mp-search-btn" class="btn-primary-sm" type="button">Buscar</button>
+            </div>
+            <div class="mp-filter-grid">
+              <div class="mp-filter-item">
+                <label class="mp-label">Versi&oacute;n de Minecraft</label>
+                <div id="mp-version-wrap"></div>
+              </div>
+              <div class="mp-filter-item">
+                <label class="mp-label">Loader</label>
+                <div id="mp-loader-wrap"></div>
+              </div>
+              <div class="mp-filter-item">
+                <label class="mp-label">Ordenar por</label>
+                <div id="mp-sort-wrap"></div>
+              </div>
+            </div>
+            <div id="mp-categories" class="mp-cat-bar"></div>
+          </div>
+
+          <div id="mp-meta-line" class="mp-meta-line"></div>
+          <div id="mp-results" class="mp-grid"></div>
+          <div id="mp-pagination" class="mp-pagination"></div>
+        </section>
+
+        <section id="view-worlds" class="view">
+        <div class="kw-shell">
+        <div class="kw-header">
+          <div>
+            <h1 class="kw-title">Mundos y Packs</h1>
+            <p id="kw-dir-label" class="kw-dir-sub">Cargando carpeta...</p>
+          </div>
+          <div class="kw-controls">
+            <select id="kw-profile-select" class="text-input kw-prof-sel" aria-label="Carpeta o instancia"></select>
+            <button id="kw-refresh-btn" class="btn-ghost-sm" type="button">Actualizar</button>
+          </div>
+        </div>
+
+        <div class="kw-tabs-row">
+          <div class="kw-subtabs" role="tablist">
+            <button id="kw-tab-worlds" class="seg-btn active" type="button" role="tab">Mundos <span id="kw-cnt-worlds" class="kw-cnt">0</span></button>
+            <button id="kw-tab-shaders" class="seg-btn" type="button" role="tab">Shaders <span id="kw-cnt-shaders" class="kw-cnt">0</span></button>
+            <button id="kw-tab-resourcepacks" class="seg-btn" type="button" role="tab">Resource Packs <span id="kw-cnt-rp" class="kw-cnt">0</span></button>
+            <button id="kw-tab-backups" class="seg-btn" type="button" role="tab">Respaldos <span id="kw-cnt-backups" class="kw-cnt">0</span></button>
+          </div>
+          <button id="kw-open-active-folder" class="btn-ghost-sm kw-open-btn" type="button">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span id="kw-open-active-label">Abrir carpeta saves</span>
+          </button>
+        </div>
+
+        <div id="kw-global-backup-banner" class="kw-backup-banner hidden"></div>
+
+        <div id="kw-panel-worlds" class="kw-panel active">
+          <div class="kw-worlds-grid">
+            <div id="kw-worlds-list" class="kw-worlds-list"></div>
+            <aside id="kw-world-detail" class="kw-detail-card">
+              <div class="kw-empty-detail">Haz clic en un mundo para ver su fecha de creaci&oacute;n, &uacute;ltima vez jugado, tiempo jugado y peso.</div>
+            </aside>
+          </div>
+        </div>
+
+        <div id="kw-panel-shaders" class="kw-panel">
+          <div class="kw-pack-banner">
+            <div>
+              <div class="kw-pack-banner-title">Shaders instalados (<code>shaderpacks/</code>)</div>
+              <div class="kw-pack-banner-sub">Arrastra archivos <code>.zip</code> o carpetas de shaders para usarlos en el juego.</div>
+            </div>
+            <button id="kw-open-shaders-btn" class="btn-primary-sm kw-open-btn" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Abrir carpeta de Shaders</span>
+            </button>
+          </div>
+          <div id="kw-shaders-list" class="kw-packs-list"></div>
+        </div>
+
+        <div id="kw-panel-resourcepacks" class="kw-panel">
+          <div class="kw-pack-banner">
+            <div>
+              <div class="kw-pack-banner-title">Resource Packs instalados (<code>resourcepacks/</code>)</div>
+              <div class="kw-pack-banner-sub">Arrastra tus paquetes de texturas <code>.zip</code> o carpetas aqu&iacute;.</div>
+            </div>
+            <button id="kw-open-rp-btn" class="btn-primary-sm kw-open-btn" type="button">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>Abrir carpeta de Resource Packs</span>
+            </button>
+          </div>
+          <div id="kw-rp-list" class="kw-packs-list"></div>
+        </div>
+
+        <div id="kw-panel-backups" class="kw-panel">
+          <div class="glass-card kw-backups-card">
+            <div class="kw-backups-head">
+              <div>
+                <h3 class="card-title" style="margin:0">Respaldos (.zip)</h3>
+                <div id="kw-backups-dir-label" class="kw-dir-sub"></div>
+              </div>
+              <div class="kw-backups-actions">
+                <select id="kw-backup-world-select" class="text-input kw-backup-world-sel" title="Mundo a respaldar" aria-label="Mundo a respaldar"></select>
+                <button id="kw-backups-run-btn" class="btn-primary-sm" type="button">Respaldar ahora</button>
+              </div>
+            </div>
+            <div id="kw-backups-progress-slot"></div>
+            <div id="kw-backups-all-list"></div>
+          </div>
+        </div>
+        </div>
+      </section>
+      <section id="view-settings" class="view">
           <div class="section-hdr">
             <h1 class="page-title">Configuraci&oacute;n</h1>
           </div>
@@ -233,6 +383,15 @@
               </div>
 
               <div class="field-row">
+                <label data-i18n="lang_label">Idioma</label>
+                <div class="segmented seg-wide">
+                  <button id="lang-auto" class="seg-btn active" type="button" data-lang="auto">Auto</button>
+                  <button id="lang-en" class="seg-btn" type="button" data-lang="en">English</button>
+                  <button id="lang-es" class="seg-btn" type="button" data-lang="es">Espa&ntilde;ol</button>
+                </div>
+              </div>
+
+              <div class="field-row">
                 <label>Color de acento</label>
                 <div class="accent-row">
                   <div id="accent-swatches" class="swatches"></div>
@@ -280,6 +439,30 @@
                 </div>
                 <label class="switch">
                   <input id="snap-check" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            
+        <div class="koda-old-ver-row">
+          <div>
+            <div class="koda-old-ver-title">Versiones antiguas (Beta / Alpha)</div>
+            <div class="koda-old-ver-desc">Muestra versiones hist&oacute;ricas (old_beta y old_alpha) al crear o editar perfiles de .minecraft.</div>
+          </div>
+          <label class="switch">
+                  <input id="old-versions-check" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+        </div>
+      </div>
+
+            <div class="glass-card settings-card">
+              <div class="card-hdr-inline" style="margin-bottom:0">
+                <div>
+                  <h2 class="card-title">Modrinth en .minecraft (AppData)</h2>
+                  <p class="card-desc">Desactivado por defecto para proteger tus perfiles externos. Solo act&iacute;valo bajo tu responsabilidad.</p>
+                </div>
+                <label class="switch" title="Permitir Modrinth sobre .minecraft">
+                  <input id="allow-mc-modrinth-check" type="checkbox" />
                   <span class="switch-track"></span>
                 </label>
               </div>
@@ -359,21 +542,83 @@
   </div>
 
   <!-- Modal Crear / Renombrar / Eliminar perfil Koda -->
-  <div id="modal-profile" class="modal-backdrop hidden">
-    <div class="glass-card modal-card">
-      <h2 id="pm-title" class="card-title">Perfil</h2>
+  <div id="modal-profile" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card modal-wide">
+      <h2 id="pm-title" class="card-title" style="margin-bottom:6px">Crear perfil</h2>
       <p id="pm-body" class="card-desc hidden"></p>
-      <div id="pm-input-wrap" class="field-row hidden">
-        <input id="pm-input" class="text-input" type="text" placeholder="Nombre del perfil" maxlength="48" />
+
+      <div id="pm-fields" class="pm-fields">
+        <div id="pm-name-group" class="field-row" style="margin-top:8px">
+          <label for="pm-input">Nombre del perfil</label>
+          <input id="pm-input" class="text-input" type="text" placeholder="Ej. Survival Fabric" maxlength="48" />
+        </div>
+
+        <div id="pm-version-group" class="field-row">
+          <div class="field-top" style="margin-bottom:6px">
+            <label>Versi&oacute;n de Minecraft</label>
+            <button id="pm-refresh-catalog" class="btn-ghost-xs" type="button">Cargar cat&aacute;logo</button>
+          </div>
+          <div id="pm-version-wrap"></div>
+          <div id="pm-version-hint" class="pm-hint" style="margin-top:6px"></div>
+        </div>
+
+        <div id="pm-loader-group" class="field-row">
+          <label>Loader</label>
+          <div class="segmented seg-wide">
+            <button id="pm-loader-vanilla" class="seg-btn active" type="button">Vanilla</button>
+            <button id="pm-loader-fabric" class="seg-btn" type="button">Fabric</button>
+          </div>
+          <div id="pm-fabric-row" class="pm-fabric-row hidden">
+            <div class="field-top" style="margin-bottom:6px">
+              <label>Versi&oacute;n de Fabric Loader</label>
+              <span id="pm-fabric-status" class="pm-hint"></span>
+            </div>
+            <div id="pm-fabric-wrap"></div>
+          </div>
+        </div>
+
+        <div id="pm-ram-group" class="field-row pm-ram-box">
+          <div class="pm-ram-top">
+            <div>
+              <div class="toggle-title">RAM personalizada</div>
+              <div id="pm-ram-note" class="toggle-sub">Usa la RAM global</div>
+            </div>
+            <label class="switch">
+              <input id="pm-ram-custom-toggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div id="pm-ram-slider-wrap" class="pm-ram-slider-wrap hidden">
+            <div class="field-top" style="margin-bottom:8px">
+              <label for="pm-ram-slider">Memoria para este perfil</label>
+              <span id="pm-ram-value" class="mono-pill">4096 MB</span>
+            </div>
+            <input id="pm-ram-slider" class="slider" type="range" min="1" max="16" step="1" value="4" />
+            <div class="slider-scale">
+              <span>1 GB</span>
+              <span id="pm-ram-max-label">16 GB</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <p id="pm-error" class="form-error hidden"></p>
+
+      <div id="pm-error" class="modal-error hidden"></div>
       <div class="modal-actions">
-        <button id="pm-confirm-btn" class="btn-primary-sm" type="button">Confirmar</button>
         <button id="pm-cancel-btn" class="btn-ghost-sm" type="button">Cancelar</button>
+        <button id="pm-confirm-btn" class="btn-primary-sm" type="button">Crear</button>
       </div>
     </div>
   </div>
 
   <script src="app.js"></script>
+  <div id="modal-modpack" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="glass-card modal-card modal-mp-detail">
+      <div id="mp-modal-body"></div>
+      <div class="modal-actions">
+        <button id="mp-modal-web" class="btn-ghost-sm" type="button">Abrir en Modrinth</button>
+        <button id="mp-modal-close" class="btn-primary-sm" type="button">Cerrar</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

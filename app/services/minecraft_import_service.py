@@ -92,7 +92,11 @@ def _inspect_version(versions_dir: Path, version_id: str, profile_type: str) -> 
 
     vjson_path = versions_dir / version_id / f"{version_id}.json"
     if not vjson_path.is_file():
-        return ("missing_version", None, f"No existe versions/{version_id}/{version_id}.json en .minecraft")
+        low_vid = version_id.lower()
+        mod_hints = ("fabric", "forge", "neoforge", "quilt", "optifine", "liteloader", "rift", "babric", "ornithe")
+        if any(h in low_vid for h in mod_hints):
+            return ("missing_version", None, f"No existe versions/{version_id}/{version_id}.json en .minecraft")
+        return ("downloadable", None, f"Vanilla {version_id} (se descargar\u00e1 al jugar)")
 
     vdata = _read_json_safe(vjson_path)
     if vdata is None:
@@ -212,6 +216,7 @@ def scan_minecraft_dir(mc_dir: Optional[Path | str] = None) -> MinecraftScanResu
         "ready_modded": 0,
         "ready_vanilla": 1,
         "dynamic": 2,
+        "downloadable": 2,
         "missing_parent": 3,
         "missing_version": 4,
     }

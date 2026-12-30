@@ -15,6 +15,7 @@ import re
 import shlex
 import subprocess
 import uuid
+import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -255,6 +256,117 @@ def _lib_safe_dir(libraries_dir: Path, lib_name: str) -> Path:
     return libraries_dir / safe_name
 
 
+
+
+def _materialize_legacy_assets(
+    index_path: Path,
+    assets_objects_dir: Path,
+    assets_root: Path,
+    game_dir: Path,
+    asset_index_id: str,
+) -> Path:
+    """Copia assets hashed a virtual/<id> o game_dir/resources para versiones <= 1.7.2."""
+    try:
+        idx_data = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return assets_root
+    if not isinstance(idx_data, dict):
+        return assets_root
+
+    objects = idx_data.get("objects")
+    if not isinstance(objects, dict) or not objects:
+        return assets_root
+
+    if idx_data.get("virtual"):
+        target_root = assets_root / "virtual" / asset_index_id
+    elif idx_data.get("map_to_resources"):
+        target_root = game_dir / "resources"
+    else:
+        return assets_root
+
+    target_root.mkdir(parents=True, exist_ok=True)
+    resolved_root = target_root.resolve()
+
+    for rel_name, info in objects.items():
+        if not isinstance(rel_name, str) or not isinstance(info, dict):
+            continue
+        obj_hash = str(info.get("hash") or "").strip().lower()
+        if len(obj_hash) < 3:
+            continue
+        src = assets_objects_dir / obj_hash[:2] / obj_hash
+        if not src.is_file():
+            continue
+        dest = (target_root / rel_name).resolve()
+        try:
+            dest.relative_to(resolved_root)
+        except ValueError:
+            continue
+        try:
+            if not dest.is_file() or dest.stat().st_size != src.stat().st_size:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+        except OSError:
+            continue
+    return target_root
+
+
+
+
+def _ensure_legacy_options_lang(game_dir: Path, client_jar: Path) -> None:
+    """Ajusta lang: en options.txt para versiones con lang/*.lang dentro del .jar (<= 1.5.2)."""
+    options_path = game_dir / "options.txt"
+    if not options_path.is_file() or not client_jar.is_file():
+        return
+    try:
+        with zipfile.ZipFile(client_jar, "r") as zf:
+            lang_stems = [
+                Path(name).stem
+                for name in zf.namelist()
+                if name.startswith("lang/") and name.endswith(".lang") and "/" not in name[5:]
+            ]
+    except (OSError, zipfile.BadZipFile):
+        return
+    if not lang_stems:
+        return
+
+    available = set(lang_stems)
+    lower_map = {s.lower(): s for s in lang_stems}
+
+    try:
+        lines = options_path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    except OSError:
+        return
+
+    modified = False
+    new_lines: List[str] = []
+    for line in lines:
+        if line.startswith("lang:"):
+            newline = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+            cur = line[5:].rstrip("\r\n").strip()
+            if cur in available:
+                new_lines.append(line)
+                continue
+            target = lower_map.get(cur.lower())
+            if target is None and "_" in cur:
+                prefix = cur.split("_", 1)[0].lower()
+                if prefix == "es" and "es_es" in lower_map:
+                    target = lower_map["es_es"]
+                else:
+                    target = next((s for s in sorted(lang_stems) if s.lower().startswith(prefix + "_")), None)
+            if target is None:
+                target = "en_US" if "en_US" in available else lang_stems[0]
+            new_lines.append(f"lang:{target}{newline}")
+            modified = True
+        else:
+            new_lines.append(line)
+
+    if modified:
+        try:
+            options_path.write_text("".join(new_lines), encoding="utf-8")
+        except OSError:
+            pass
+
+
 def _resolve_java_for_version(
     details: VersionDetails,
     custom_java_path: Optional[Path | str] = None,
@@ -356,6 +468,7 @@ def prepare_and_build_command(
         asset_index = details.assetIndex or {}
         asset_index_id = str(asset_index.get("id") or version_id)
         asset_index_url = asset_index.get("url")
+        game_assets_dir = assets_root
         if asset_index_url:
             idx_path = assets_indexes_dir / f"{asset_index_id}.json"
             _download_file_atomic(
@@ -368,6 +481,10 @@ def prepare_and_build_command(
             if download_assets:
                 VersionDownloadService(timeout=timeout, base_dir=str(assets_objects_dir)).download_assets(
                     details, verify=True
+                )
+            if idx_path.is_file():
+                game_assets_dir = _materialize_legacy_assets(
+                    idx_path, assets_objects_dir, assets_root, g_dir, asset_index_id
                 )
 
         # 5. Bibliotecas + nativas
@@ -418,20 +535,28 @@ def prepare_and_build_command(
     # 7. Selección de Java
     java_rt = _resolve_java_for_version(details, custom_java_path=custom_java_path)
 
+    _ensure_legacy_options_lang(g_dir, client_jar)
+
     # 8. Placeholders y argumentos
     is_modern = isinstance(details.arguments, dict) and bool(details.arguments.get("game"))
     resolved_uuid = user_uuid or make_offline_uuid(username)
     resolved_user_type = user_type or ("msa" if is_modern else "legacy")
+
+    if access_token and access_token not in ("0", "-"):
+        auth_session = f"token:{access_token}:{resolved_uuid}"
+    else:
+        auth_session = access_token or "-"
 
     placeholders: Dict[str, str] = {
         "auth_player_name": username,
         "version_name": version_id,
         "game_directory": str(g_dir.resolve()),
         "assets_root": str(assets_root.resolve()),
-        "game_assets": str(assets_root.resolve()),
+        "game_assets": str(game_assets_dir.resolve()),
         "assets_index_name": asset_index_id,
         "auth_uuid": resolved_uuid,
         "auth_access_token": access_token,
+        "auth_session": auth_session,
         "user_type": resolved_user_type,
         "version_type": details.type or "release",
         "user_properties": "{}",

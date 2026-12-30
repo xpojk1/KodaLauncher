@@ -1,4 +1,4 @@
-﻿"""Persistencia local de preferencias de KodaLauncher (data/launcher_config.json)."""
+"""Persistencia local de preferencias de KodaLauncher (data/launcher_config.json)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,14 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from app.core.profile_manager import get_app_data_dir
+
+from pathlib import Path as _koda_Path
+import os as _koda_os
+import threading as _koda_threading
+import time as _koda_time
+import uuid as _koda_uuid
+
+_SETTINGS_SAVE_LOCK = _koda_threading.Lock()
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -49,10 +57,25 @@ class LauncherSettings:
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2, ensure_ascii=False)
-        tmp.replace(self.path)
+        with _SETTINGS_SAVE_LOCK:
+            _dst = _koda_Path(self.path)
+            tmp = _dst.parent / f".{_dst.name}.{_koda_os.getpid()}.{_koda_threading.get_ident()}.{_koda_uuid.uuid4().hex[:8]}.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.data, f, indent=2, ensure_ascii=False)
+                for _attempt in range(12):
+                    try:
+                        _koda_os.replace(tmp, _dst)
+                        break
+                    except PermissionError as _exc:
+                        if getattr(_exc, "winerror", None) not in (5, 32) or _attempt == 11:
+                            raise
+                        _koda_time.sleep(0.05 * (_attempt + 1))
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.data.get(key, default)

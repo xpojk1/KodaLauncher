@@ -2094,6 +2094,104 @@ function renderSettings() {
   applyTheme(s.theme_mode, s.accent_color);
 }
 
+
+/* Idioma (auto -> es/en) */
+const I18N = {
+  en: {
+    nav_home: "Home",
+    nav_modpacks: "Modpacks",
+    nav_worlds: "Worlds",
+    nav_settings: "Settings",
+    settings_title: "Settings",
+    stab_game: "Game",
+    stab_launcher: "Launcher",
+    stab_accounts: "Accounts",
+    stab_system: "System",
+    appearance_title: "Appearance",
+    appearance_desc: "Visual finish and interface accent color.",
+    theme_label: "Visual mode",
+    theme_acrylic: "Dark acrylic",
+    theme_dark: "Matte dark",
+    lang_label: "Language",
+    sign_in: "Sign in",
+    no_accounts: "No Microsoft accounts linked yet.",
+    no_mc_title: "No .minecraft folder found",
+  },
+  es: {
+    nav_home: "Inicio",
+    nav_modpacks: "Modpacks",
+    nav_worlds: "Mundos",
+    nav_settings: "Configuración",
+    settings_title: "Configuración",
+    stab_game: "Juego",
+    stab_launcher: "Launcher",
+    stab_accounts: "Cuentas",
+    stab_system: "Sistema",
+    appearance_title: "Apariencia",
+    appearance_desc: "Acabado visual y color de acento de la interfaz.",
+    theme_label: "Modo visual",
+    theme_acrylic: "Acrílico oscuro",
+    theme_dark: "Oscuro mate",
+    lang_label: "Idioma",
+    sign_in: "Iniciar sesión",
+    no_accounts: "No hay cuentas Microsoft conectadas todavía.",
+    no_mc_title: "No se encontró la carpeta .minecraft",
+  },
+};
+
+function getLanguagePref() {
+  if (state && state.preferredLanguage) return state.preferredLanguage;
+  return (state.boot && state.boot.settings && state.boot.settings.language) || "auto";
+}
+
+function resolveLanguage(pref) {
+  const clean = String(pref || getLanguagePref() || "auto").toLowerCase();
+  if (clean === "en" || clean === "es") return clean;
+  const sysLang = (
+    (state.boot && state.boot.system_language) ||
+    navigator.language ||
+    "en"
+  ).toLowerCase();
+  return sysLang.startsWith("es") ? "es" : "en";
+}
+
+function t(key, fallback = "") {
+  const pref = getLanguagePref();
+  const lang = resolveLanguage(pref);
+  return (I18N[lang] && I18N[lang][key]) || (I18N.en && I18N.en[key]) || fallback || key;
+}
+
+function applyI18n() {
+  const pref = getLanguagePref();
+  const lang = resolveLanguage(pref);
+  document.documentElement.setAttribute("lang", lang);
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const k = el.getAttribute("data-i18n");
+    if (k) el.textContent = t(k, el.textContent);
+  });
+
+  const setText = (id, key) => {
+    const el = $(id);
+    if (el) el.textContent = t(key, el.textContent);
+  };
+  setText("nav-home", "nav_home");
+  setText("nav-modpacks", "nav_modpacks");
+  setText("nav-worlds", "nav_worlds");
+  setText("nav-settings", "nav_settings");
+  setText("stab-game", "stab_game");
+  setText("stab-launcher", "stab_launcher");
+  setText("stab-accounts", "stab_accounts");
+  setText("stab-system", "stab_system");
+  setText("theme-acrylic", "theme_acrylic");
+  setText("theme-dark", "theme_dark");
+
+  ["auto", "en", "es"].forEach((code) => {
+    const btn = $(`lang-${code}`);
+    if (btn) btn.classList.toggle("active", pref === code);
+  });
+}
+
 function renderAll() {
   if (!state.boot) return;
   renderTopbar();
@@ -2101,6 +2199,7 @@ function renderAll() {
   renderInstallations();
   renderModsView();
   renderSettings();
+  applyI18n();
   if (typeof syncSkinShowcase === "function") syncSkinShowcase();
 }
 
@@ -2773,6 +2872,20 @@ async function _kodaOnSourceChanged(res) {
     applyTheme("dark", state.boot.settings.accent_color);
     const res = await state.api.update_settings({ theme_mode: "dark" });
     if (res && res.ok) state.boot = res.state;
+  });
+
+  ["auto", "en", "es"].forEach((code) => {
+    const btn = $(`lang-${code}`);
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      if (state.boot && state.boot.settings) state.boot.settings.language = code;
+      applyI18n();
+      const res = await state.api.update_settings({ language: code });
+      if (res && res.ok) {
+        state.boot = res.state;
+        renderAll();
+      }
+    });
   });
 
   const swWrap = $("accent-swatches");
@@ -5164,3 +5277,644 @@ window.addEventListener("resize", () => {
     renderQuickPlay();
   }, 120);
 });
+
+
+function _kodaBindLanguageButtons() {
+  ["auto", "en", "es"].forEach((code) => {
+    const btn = $(`lang-${code}`);
+    if (!btn || btn.dataset.i18nBound === "1") return;
+    btn.dataset.i18nBound = "1";
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      state.preferredLanguage = code;
+      if (state.boot && state.boot.settings) state.boot.settings.language = code;
+      applyI18n();
+      try {
+        const res = await state.api.update_settings({ language: code });
+        if (res && res.ok && res.state) {
+          state.boot = res.state;
+          if (!state.boot.settings) state.boot.settings = {};
+          if (!state.boot.settings.language) state.boot.settings.language = code;
+        }
+      } catch (_err) {}
+      renderAll();
+      applyI18n();
+    });
+  });
+}
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", _kodaBindLanguageButtons);
+} else {
+  _kodaBindLanguageButtons();
+}
+
+Object.assign(I18N.en, {
+  koda_instances: "KodaLauncher Instances",
+  no_koda_instances: "You don't have any KodaLauncher instances yet.",
+  create_profile: "+ Create profile",
+  create_first_instance: "+ Create first instance",
+  settings_heading: "Settings",
+  perf_display: "Performance & display",
+  perf_display_desc: "Applied globally to all profiles (.minecraft and KodaLauncher).",
+  ram_label: "Memory (RAM)",
+  res_label: "Resolution (1.13+)",
+  ms_accounts: "Microsoft Accounts",
+  ms_oauth_desc: "Official sign-in via OAuth 2.0 Device Code.",
+  add_account: "Add account",
+  no_ms_accounts: "No Microsoft accounts connected yet.",
+  account_active: "Active",
+  account_use: "Use",
+  account_remove: "Remove",
+  manage_accounts: "Manage accounts...",
+  ms_login_title: "Sign in with Microsoft",
+  ms_enter_code: "Enter this code at",
+  copy_code: "Copy code",
+  open_browser: "Open browser",
+  cancel: "Cancel",
+  // System
+  sys_and_java: "System & Java",
+  no_std_mc: "Standard .minecraft folder not found.",
+  open_mc_folder: "Open .minecraft",
+  detected_javas: "Detected Java runtimes",
+  // Launcher
+  accent_color_label: "Accent color",
+  custom_color_btn: "Custom",
+  head_3d_label: "3D Head",
+  head_3d_desc: "Interactive avatar below the account selector.",
+  size_label: "Size",
+  reset_btn: "Reset",
+  catalog_label: "Catalog",
+  catalog_desc: "Show snapshots and preview versions in KodaLauncher.",
+  old_versions_label: "Old versions (Beta / Alpha)",
+  old_versions_desc: "Show historical versions (old_beta and old_alpha) when creating or editing .minecraft profiles.",
+  modrinth_appdata_label: "Modrinth in .minecraft (AppData)",
+  modrinth_appdata_desc: "Disabled by default to protect your external profiles. Enable at your own risk.",
+  // Worlds & Backups
+  worlds_heading: "Worlds & Packs",
+  refresh: "Refresh",
+  backups: "Backups",
+  backups_zip: "Backups (.zip)",
+  backup_zip_btn: "Back up (.zip)",
+  backup_now_btn: "Back up now",
+  restore_btn: "Restore",
+  delete_btn: "Delete",
+  open_saves_folder: "Open saves folder",
+  open_backups_folder: "Open backups folder",
+  open_world_folder: "Open world folder",
+  no_worlds_yet: "No worlds in saves/ yet.",
+  create_world_hint: "Create a world in-game or open the saves/ folder to paste one.",
+  no_datapacks: "No datapacks installed",
+  rp_drop_hint: "Drag your .zip texture packs or folders here.",
+  world_exists_title: "World already exists",
+  replace_current_btn: "Replace current",
+  restore_as_copy_btn: "Restore as copy",
+  created_date: "Created",
+  last_played: "Last played",
+  time_played: "Time played",
+  world_size: "World size",
+  gm_survival: "Survival",
+  gm_creative: "Creative",
+  gm_spectator: "Spectator",
+  // Home (.minecraft empty)
+  mc_profiles_heading: ".minecraft Profiles",
+  rescan: "Rescan",
+  mc_empty_desc: "You can create a clean .minecraft folder with the basic structure (versions/, saves/, resourcepacks/, and launcher_profiles.json) or rescan if you just moved it.",
+  create_mc_folder: "Create .minecraft folder",
+  open_appdata: "Open AppData",
+  // Modpacks
+  browse_modpacks: "Browse Modpacks",
+  browse_modpacks_desc: "Discover Modrinth modpacks by version, loader, and category.",
+  search_btn: "Search",
+  mc_version_label: "Minecraft version",
+  sort_by_label: "Sort by",
+  filter_all_f: "All",
+  sort_most_downloaded: "Most downloaded",
+  cat_adventure: "Adventure",
+  cat_challenging: "Challenging",
+  cat_combat: "Combat",
+  cat_lightweight: "Lightweight",
+  cat_magic: "Magic",
+  cat_multiplayer: "Multiplayer",
+  cat_optimization: "Optimization",
+  cat_quests: "Quests",
+  cat_technology: "Technology",
+  // Instance view
+  back_to_home: "Back to Home",
+  back_to_home_arrow: "\u2190 Back to Home",
+  play_btn: "Play",
+  play_btn_arrow: "\u25b6 Play",
+  edit_btn: "Edit",
+  folder_btn: "Folder",
+  content_tab: "Content",
+  browse_modrinth: "Browse Modrinth",
+  open_folder: "Open folder",
+  col_name: "Name",
+  col_version_status: "Version / status",
+  col_category: "Category",
+  instance_no_files_prefix: "This instance doesn't have any files in",
+  modrinth_locked_title: "Modrinth locked in .minecraft",
+  modrinth_locked_desc: "For security reasons, Modrinth content cannot be managed in AppData's .minecraft. Enable the option in Settings or use an isolated KodaLauncher instance.",
+  switch_to_koda: "Switch to KodaLauncher",
+  go_to_settings: "Go to Settings",
+  // Create instance modal
+  create_koda_instance_title: "Create KodaLauncher instance",
+  profile_name_label: "Profile name",
+  load_catalog_btn: "Load catalog",
+  custom_ram_label: "Custom RAM",
+  create_btn: "Create",
+  // Home (.minecraft profiles & Quick Play)
+  mc_shared_warn: "If you use multiple modded profiles in the same .minecraft folder, conflicts may occur when switching versions.",
+  latest_snapshot: "Latest Snapshot",
+  latest_release: "Latest Release",
+  official_dynamic_ver: "Official dynamic version",
+  quick_profiles: "Quick profiles",
+  quick_profiles_upper: "QUICK PROFILES",
+});
+
+Object.assign(I18N.es, {
+  koda_instances: "Instancias KodaLauncher",
+  no_koda_instances: "A\u00fan no tienes instancias propias en KodaLauncher.",
+  create_profile: "+ Crear perfil",
+  create_first_instance: "+ Crear primera instancia",
+  settings_heading: "Configuraci\u00f3n",
+  perf_display: "Rendimiento y pantalla",
+  perf_display_desc: "Se aplica globalmente a todos los perfiles (.minecraft y KodaLauncher).",
+  ram_label: "Memoria RAM",
+  res_label: "Resoluci\u00f3n (1.13+)",
+  ms_accounts: "Cuentas Microsoft",
+  ms_oauth_desc: "Inicio de sesi\u00f3n oficial v\u00eda OAuth 2.0 Device Code.",
+  add_account: "Agregar cuenta",
+  no_ms_accounts: "No hay cuentas Microsoft conectadas todav\u00eda.",
+  account_active: "Activa",
+  account_use: "Usar",
+  account_remove: "Quitar",
+  manage_accounts: "Administrar cuentas...",
+  ms_login_title: "Iniciar sesi\u00f3n con Microsoft",
+  ms_enter_code: "Ingresa este c\u00f3digo en",
+  copy_code: "Copiar c\u00f3digo",
+  open_browser: "Abrir navegador",
+  cancel: "Cancelar",
+  // System
+  sys_and_java: "Sistema y Java",
+  no_std_mc: "No se encontr\u00f3 carpeta .minecraft est\u00e1ndar.",
+  open_mc_folder: "Abrir .minecraft",
+  detected_javas: "Runtimes Java detectados",
+  // Launcher
+  accent_color_label: "Color de acento",
+  custom_color_btn: "Libre",
+  head_3d_label: "Cabeza 3D",
+  head_3d_desc: "Avatar interactivo debajo del selector de cuenta.",
+  size_label: "Tama\u00f1o",
+  reset_btn: "Restablecer",
+  catalog_label: "Cat\u00e1logo",
+  catalog_desc: "Mostrar snapshots y versiones de prueba en KodaLauncher.",
+  old_versions_label: "Versiones antiguas (Beta / Alpha)",
+  old_versions_desc: "Muestra versiones hist\u00f3ricas (old_beta y old_alpha) al crear o editar perfiles de .minecraft.",
+  modrinth_appdata_label: "Modrinth en .minecraft (AppData)",
+  modrinth_appdata_desc: "Desactivado por defecto para proteger tus perfiles externos. Solo act\u00edvalo bajo tu responsabilidad.",
+  // Worlds & Backups
+  worlds_heading: "Mundos y Packs",
+  refresh: "Actualizar",
+  backups: "Respaldos",
+  backups_zip: "Respaldos (.zip)",
+  backup_zip_btn: "Respaldar (.zip)",
+  backup_now_btn: "Respaldar ahora",
+  restore_btn: "Restaurar",
+  delete_btn: "Eliminar",
+  open_saves_folder: "Abrir carpeta saves",
+  open_backups_folder: "Abrir carpeta backups",
+  open_world_folder: "Abrir carpeta del mundo",
+  no_worlds_yet: "No hay mundos en saves/ todav\u00eda.",
+  create_world_hint: "Crea un mundo en el juego o abre la carpeta saves/ para pegar uno.",
+  no_datapacks: "Sin datapacks instalados",
+  rp_drop_hint: "Arrastra tus paquetes de texturas .zip o carpetas aqu\u00ed.",
+  world_exists_title: "El mundo ya existe",
+  replace_current_btn: "Reemplazar actual",
+  restore_as_copy_btn: "Restaurar como copia",
+  created_date: "Fecha de creaci\u00f3n",
+  last_played: "\u00daltima vez jugado",
+  time_played: "Tiempo jugado",
+  world_size: "Peso del mundo",
+  gm_survival: "Supervivencia",
+  gm_creative: "Creativo",
+  gm_spectator: "Espectador",
+  // Home (.minecraft empty)
+  mc_profiles_heading: "Perfiles de .minecraft",
+  rescan: "Re-escanear",
+  mc_empty_desc: "Puedes crear una carpeta .minecraft limpia con la estructura b\u00e1sica (versions/, saves/, resourcepacks/ y launcher_profiles.json) o re-escanear si acabas de moverla.",
+  create_mc_folder: "Crear carpeta .minecraft",
+  open_appdata: "Abrir AppData",
+  // Modpacks
+  browse_modpacks: "Explorar Modpacks",
+  browse_modpacks_desc: "Descubre modpacks de Modrinth por versi\u00f3n, loader y categor\u00eda.",
+  search_btn: "Buscar",
+  mc_version_label: "Versi\u00f3n de Minecraft",
+  sort_by_label: "Ordenar por",
+  filter_all_f: "Todas",
+  sort_most_downloaded: "M\u00e1s descargados",
+  cat_adventure: "Aventura",
+  cat_challenging: "Desafiante",
+  cat_combat: "Combate",
+  cat_lightweight: "Ligero",
+  cat_magic: "Magia",
+  cat_multiplayer: "Multijugador",
+  cat_optimization: "Optimizaci\u00f3n",
+  cat_quests: "Misiones",
+  cat_technology: "Tecnolog\u00eda",
+  // Instance view
+  back_to_home: "Volver a Inicio",
+  back_to_home_arrow: "\u2190 Volver a Inicio",
+  play_btn: "Jugar",
+  play_btn_arrow: "\u25b6 Jugar",
+  edit_btn: "Editar",
+  folder_btn: "Carpeta",
+  content_tab: "Contenido",
+  browse_modrinth: "Explorar Modrinth",
+  open_folder: "Abrir carpeta",
+  col_name: "Nombre",
+  col_version_status: "Versi\u00f3n / estado",
+  col_category: "Categor\u00eda",
+  instance_no_files_prefix: "Esta instancia a\u00fan no tiene archivos en",
+  modrinth_locked_title: "Modrinth bloqueado en .minecraft",
+  modrinth_locked_desc: "Por razones de seguridad no es posible gestionar contenido de Modrinth en .minecraft de AppData. Activa la opci\u00f3n en Configuraci\u00f3n o usa una instancia aislada de KodaLauncher.",
+  switch_to_koda: "Cambiar a KodaLauncher",
+  go_to_settings: "Ir a Configuraci\u00f3n",
+  // Create instance modal
+  create_koda_instance_title: "Crear instancia KodaLauncher",
+  profile_name_label: "Nombre del perfil",
+  load_catalog_btn: "Cargar cat\u00e1logo",
+  custom_ram_label: "RAM personalizada",
+  create_btn: "Crear",
+  // Home (.minecraft profiles & Quick Play)
+  mc_shared_warn: "Si usas varios perfiles con mods en la misma carpeta .minecraft pueden ocurrir conflictos al cambiar de versi\u00f3n.",
+  latest_snapshot: "\u00daltima Snapshot",
+  latest_release: "\u00daltima versi\u00f3n (Release)",
+  official_dynamic_ver: "Versi\u00f3n din\u00e1mica oficial",
+  quick_profiles: "Perfiles r\u00e1pidos",
+  quick_profiles_upper: "PERFILES R\u00c1PIDOS",
+});
+
+const _kodaExtraEsToEn = {
+  "Todos": "All",
+  "Personalizado": "Custom",
+  "Descubre modpacks de Modrinth por versi\u00f3n, loader y categor\u00eda": "Discover Modrinth modpacks by version, loader, and category",
+  "Sin respaldos todav\u00eda.": "No backups yet.",
+  "Sin backups todav\u00eda.": "No backups yet.",
+  "Sin datapacks instalados.": "No datapacks installed.",
+  "Respaldar": "Back up",
+  "Refrescar": "Refresh",
+  "NOMBRE": "NAME",
+  "VERSI\u00d3N": "VERSION",
+  "Versi\u00f3n": "Version",
+  "VERSI\u00d3N / ESTADO": "VERSION / STATUS",
+  "Versi\u00f3n / Estado": "Version / Status",
+  "CATEGOR\u00cdA": "CATEGORY",
+  "Esta instancia a\u00fan no tiene archivos en mods/.": "This instance doesn't have any files in mods/.",
+  "Mostrar snapshots y versiones de prueba en listas nuevas.": "Show snapshots and preview versions in new lists.",
+  "Muestra versiones hist\u00f3ricas Beta y Alpha al crear o editar perfiles de .minecraft.": "Show historical Beta and Alpha versions when creating or editing .minecraft profiles.",
+  "Ya existe la carpeta": "Folder already exists:",
+  ". \u00bfC\u00f3mo deseas restaurar": ". How would you like to restore",
+  "Administrar cuentas": "Manage accounts",
+  "Listo para conectar la b\u00fasqueda e instalaci\u00f3n de": "Ready to connect search and installation for",
+  "desde Modrinth para esta instancia (con selector de mundo).": "from Modrinth for this instance (with world selector).",
+  "desde Modrinth para esta instancia.": "from Modrinth for this instance.",
+  "desde Modrinth para esta instancia": "from Modrinth for this instance",
+  "solo lectura": "read-only",
+  "Fijar como favorito en Jugar r\u00e1pido": "Pin as favorite in Quick Play",
+  "Fijar como favorito": "Pin as favorite",
+  "Quitar favorito": "Unpin favorite",
+  "Quitar de favoritos en Jugar r\u00e1pido": "Unpin from Quick Play favorites",
+  "Quitar favorito de Jugar r\u00e1pido": "Unpin favorite from Quick Play",
+  "Buscando instalaciones de Java...": "Searching for Java installations...",
+  "Por defecto": "Default",
+  "Eliminar respaldo": "Delete backup",
+  "Eliminar datapack": "Delete datapack",
+  "Desactivar datapack": "Disable datapack",
+  "Activar datapack": "Enable datapack",
+};
+
+const _kodaExtraEnToEs = {
+  "VERSION": "VERSI\u00d3N",
+  "Version": "Versi\u00f3n",
+  "Ready to connect search and installation for": "Listo para conectar la b\u00fasqueda e instalaci\u00f3n de",
+  "from Modrinth for this instance (with world selector).": "desde Modrinth para esta instancia (con selector de mundo).",
+  "from Modrinth for this instance.": "desde Modrinth para esta instancia.",
+  "from Modrinth for this instance": "desde Modrinth para esta instancia",
+  "read-only": "solo lectura",
+  "Pin as favorite in Quick Play": "Fijar como favorito en Jugar r\u00e1pido",
+  "Pin as favorite": "Fijar como favorito",
+  "Unpin favorite": "Quitar favorito",
+  "Unpin from Quick Play favorites": "Quitar de favoritos en Jugar r\u00e1pido",
+  "Unpin favorite from Quick Play": "Quitar favorito de Jugar r\u00e1pido",
+  "Searching for Java installations...": "Buscando instalaciones de Java...",
+  "Default": "Por defecto",
+  "Delete backup": "Eliminar respaldo",
+  "Delete datapack": "Eliminar datapack",
+  "Disable datapack": "Desactivar datapack",
+  "Enable datapack": "Activar datapack",
+};
+
+const _kodaColorEsToEn = {
+  "Violeta": "Violet",
+  "Morado": "Purple",
+  "P\u00farpura": "Purple",
+  "Lavanda": "Lavender",
+  "Azul": "Blue",
+  "Celeste": "Sky blue",
+  "A\u00f1il": "Indigo",
+  "\u00cdndigo": "Indigo",
+  "Verde": "Green",
+  "Esmeralda": "Emerald",
+  "Lima": "Lime",
+  "Menta": "Mint",
+  "Cian": "Cyan",
+  "Turquesa": "Teal",
+  "Aguamarina": "Aqua",
+  "Rosa": "Pink",
+  "Rosado": "Pink",
+  "Fucsia": "Fuchsia",
+  "Magenta": "Magenta",
+  "Naranja": "Orange",
+  "\u00c1mbar": "Amber",
+  "Coral": "Coral",
+  "Dorado": "Gold",
+  "Rojo": "Red",
+  "Carmes\u00ed": "Crimson",
+  "Amarillo": "Yellow",
+  "Gris": "Gray",
+  "Blanco": "White",
+  "Negro": "Black",
+};
+
+const _kodaOrigTextMap = window._kodaOrigTextMap || new WeakMap();
+const _kodaOrigPhMap = window._kodaOrigPhMap || new WeakMap();
+const _kodaOrigTitleMap = window._kodaOrigTitleMap || new WeakMap();
+window._kodaOrigTextMap = _kodaOrigTextMap;
+window._kodaOrigPhMap = _kodaOrigPhMap;
+window._kodaOrigTitleMap = _kodaOrigTitleMap;
+
+function _kodaTranslateDomTexts() {
+  if (typeof state === "undefined" || typeof I18N === "undefined" || typeof resolveLanguage !== "function") return;
+  if (!document.body) return;
+
+  const pref = typeof getLanguagePref === "function"
+    ? getLanguagePref()
+    : ((state.boot && state.boot.settings && state.boot.settings.language) || "auto");
+  const lang = resolveLanguage(pref);
+  const fromDict = lang === "en" ? I18N.es : I18N.en;
+  const toDict = lang === "en" ? I18N.en : I18N.es;
+
+  const rev = Object.create(null);
+  Object.keys(fromDict).forEach((k) => {
+    const src = fromDict[k];
+    const dst = toDict[k];
+    if (src && dst && src !== dst) {
+      rev[src] = dst;
+    }
+  });
+  const extraMap = lang === "en" ? _kodaExtraEsToEn : _kodaExtraEnToEs;
+  Object.keys(extraMap).forEach((src) => {
+    const dst = extraMap[src];
+    if (src !== dst && !rev[src]) rev[src] = dst;
+  });
+
+  const acctName = $("acct-name");
+  if (acctName && !(state.boot && state.boot.active_account)) {
+    if (acctName.textContent !== toDict.sign_in) {
+      acctName.textContent = toDict.sign_in;
+    }
+  }
+
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const parent = node.parentElement;
+    if (parent && (parent.tagName === "SCRIPT" || parent.tagName === "STYLE")) continue;
+
+    const raw = node.nodeValue;
+    if (!raw) continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.replace(/\s+/g, " ");
+
+    let target = null;
+    const rec = _kodaOrigTextMap.get(node);
+    if (rec && lang === "es" && rec.en === norm) {
+      target = rec.es;
+    } else if (rec && lang === "en" && rec.es === norm) {
+      target = rec.en;
+    } else if (rev[norm]) {
+      target = rev[norm];
+    } else if (lang === "en") {
+      if (norm.startsWith("Ingresa este c\u00f3digo en ")) {
+        target = `Enter this code at ${norm.slice("Ingresa este c\u00f3digo en ".length)}`;
+      } else {
+        const mFound = norm.match(/^([\d.,]+)\s+modpacks encontrados\s*\u00b7\s*P\u00e1gina\s+(\d+)\s+de\s+(\d+)$/i);
+        const mStats = norm.match(/^(.+?)\s+descargas\s*\u00b7\s*(.+?)\s+seguidores$/i);
+        const mResCount = norm.match(/^Respaldos\s*\((\d+)\)$/i);
+        const mInstalledPacks = norm.match(/^(Resource Packs|Shaders|Datapacks|Mods)\s+instalados\s*\(([^)]+)\)$/i);
+        const mOpenFolder = norm.match(/^Abrir\s+(?:la\s+)?carpeta\s+(?:de\s+)?(.+)$/i);
+        const mInstalled = norm.match(/^(.+?)\s*\(Instalad[ao]\)$/i);
+        const mStable = norm.match(/^(.+?)\s*\(estable\)$/i);
+        const mVers = norm.match(/^(\d+)\s+versi[o\u00f3]n(?:es)?$/i);
+        const mLoaderVer = norm.match(/^Versi\u00f3n de\s+(.+?)\s+Loader$/i);
+        const mCompat = norm.match(/^Solo versiones compatibles con\s+(.+?)\s*\((\d+)\s+en esta lista\)\.?$/i);
+        const mGlobalRam = norm.match(/^Usa la RAM global\s*\((.+?)\)$/i);
+        const mBrowseDot = norm.match(/^Explorar Modrinth\s*\u00b7\s*(.+)$/i);
+        const mMcSummary = norm.match(/^(\d+)\s+perfil(?:es)?\s+en\s+\.minecraft\s*\((\d+)\s+listo(?:s)?\)\s*\u00b7\s*solo lectura$/i);
+        const mReadyModrinth = norm.match(/^Listo para conectar la b\u00fasqueda e instalaci\u00f3n de\s+(.+?)\s+desde Modrinth para esta instancia(\s*\(con selector de mundo\))?\.?$/i);
+        const mDelPerm = norm.match(/^\u00bf?Eliminar permanentemente\s+(.+?)\s+de\s+([^?]+)\?\s*Esta acci[\u00f3o]n no se puede deshacer\.?$/i);
+        const mBackupSaved = norm.match(/^Respaldo guardado:\s*(.+)$/i);
+        if (mFound) {
+          target = `${mFound[1]} modpacks found \u00b7 Page ${mFound[2]} of ${mFound[3]}`;
+        } else if (mStats) {
+          target = `${mStats[1]} downloads \u00b7 ${mStats[2]} followers`;
+        } else if (mResCount) {
+          target = `Backups (${mResCount[1]})`;
+        } else if (mInstalledPacks) {
+          target = `Installed ${mInstalledPacks[1]} (${mInstalledPacks[2]})`;
+        } else if (mOpenFolder) {
+          const rest = mOpenFolder[1].trim();
+          target = /^del mundo$/i.test(rest) ? "Open world folder" : `Open ${rest} folder`;
+        } else if (mInstalled) {
+          target = `${mInstalled[1]} (Installed)`;
+        } else if (mStable) {
+          target = `${mStable[1]} (stable)`;
+        } else if (mVers) {
+          target = `${mVers[1]} ${mVers[1] === "1" ? "version" : "versions"}`;
+        } else if (mLoaderVer) {
+          target = `${mLoaderVer[1]} Loader version`;
+        } else if (mCompat) {
+          target = `Only versions compatible with ${mCompat[1]} (${mCompat[2]} in this list).`;
+        } else if (mGlobalRam) {
+          target = `Uses global RAM (${mGlobalRam[1]})`;
+        } else if (mBrowseDot) {
+          target = `Browse Modrinth \u00b7 ${mBrowseDot[1]}`;
+        } else if (mMcSummary) {
+          target = `${mMcSummary[1]} ${mMcSummary[1] === "1" ? "profile" : "profiles"} in .minecraft (${mMcSummary[2]} ready) \u00b7 read-only`;
+        } else if (mDelPerm) {
+          target = `Permanently delete ${mDelPerm[1]} from ${mDelPerm[2]}? This action cannot be undone.`;
+        } else if (mBackupSaved) {
+          target = `Backup saved: ${mBackupSaved[1]}`;
+        } else if (mReadyModrinth) {
+          target = `Ready to connect search and installation for ${mReadyModrinth[1]} from Modrinth for this instance${mReadyModrinth[2] ? " (with world selector)" : ""}.`;
+        } else if (parent && parent.classList && parent.classList.contains("mp-card-author") && /^por\s+/i.test(norm)) {
+          const rest = norm.replace(/^por\s+/i, "");
+          target = `by ${rest === "Desconocido" ? "Unknown" : rest}`;
+        }
+      }
+    } else if (lang === "es") {
+      if (norm.startsWith("Enter this code at ")) {
+        target = `Ingresa este c\u00f3digo en ${norm.slice("Enter this code at ".length)}`;
+      } else {
+        const mFoundEn = norm.match(/^([\d.,]+)\s+modpacks found\s*\u00b7\s*Page\s+(\d+)\s+of\s+(\d+)$/i);
+        const mStatsEn = norm.match(/^(.+?)\s+downloads\s*\u00b7\s*(.+?)\s+followers$/i);
+        const mResCountEn = norm.match(/^Backups\s*\((\d+)\)$/i);
+        const mInstalledPacksEn = norm.match(/^Installed\s+(Resource Packs|Shaders|Datapacks|Mods)\s*\(([^)]+)\)$/i);
+        const mOpenFolderEn = norm.match(/^Open\s+(.+?)\s+folder$/i);
+        const mInstalledEn = norm.match(/^(.+?)\s*\(Installed\)$/i);
+        const mStableEn = norm.match(/^(.+?)\s*\(stable\)$/i);
+        const mVersEn = norm.match(/^(\d+)\s+versions?$/i);
+        const mLoaderVerEn = norm.match(/^(.+?)\s+Loader version$/i);
+        const mCompatEn = norm.match(/^Only versions compatible with\s+(.+?)\s*\((\d+)\s+in this list\)\.?$/i);
+        const mGlobalRamEn = norm.match(/^Uses global RAM\s*\((.+?)\)$/i);
+        const mBrowseDotEn = norm.match(/^Browse Modrinth\s*\u00b7\s*(.+)$/i);
+        const mMcSummaryEn = norm.match(/^(\d+)\s+profiles?\s+in\s+\.minecraft\s*\((\d+)\s+ready\)\s*\u00b7\s*read-only$/i);
+        const mReadyModrinthEn = norm.match(/^Ready to connect search and installation for\s+(.+?)\s+from Modrinth for this instance(\s*\(with world selector\))?\.?$/i);
+        const mDelPermEn = norm.match(/^Permanently delete\s+(.+?)\s+from\s+([^?]+)\?\s*This action cannot be undone\.?$/i);
+        const mBackupSavedEn = norm.match(/^Backup saved:\s*(.+)$/i);
+        if (mFoundEn) {
+          target = `${mFoundEn[1]} modpacks encontrados \u00b7 P\u00e1gina ${mFoundEn[2]} de ${mFoundEn[3]}`;
+        } else if (mStatsEn) {
+          target = `${mStatsEn[1]} descargas \u00b7 ${mStatsEn[2]} seguidores`;
+        } else if (mResCountEn) {
+          target = `Respaldos (${mResCountEn[1]})`;
+        } else if (mInstalledPacksEn) {
+          target = `${mInstalledPacksEn[1]} instalados (${mInstalledPacksEn[2]})`;
+        } else if (mOpenFolderEn) {
+          const rest = mOpenFolderEn[1].trim();
+          target = /^world$/i.test(rest) ? "Abrir carpeta del mundo" : `Abrir carpeta ${rest}`;
+        } else if (mInstalledEn) {
+          target = `${mInstalledEn[1]} (Instalada)`;
+        } else if (mStableEn) {
+          target = `${mStableEn[1]} (estable)`;
+        } else if (mVersEn) {
+          target = `${mVersEn[1]} ${mVersEn[1] === "1" ? "versi\u00f3n" : "versiones"}`;
+        } else if (mLoaderVerEn) {
+          target = `Versi\u00f3n de ${mLoaderVerEn[1]} Loader`;
+        } else if (mCompatEn) {
+          target = `Solo versiones compatibles con ${mCompatEn[1]} (${mCompatEn[2]} en esta lista).`;
+        } else if (mGlobalRamEn) {
+          target = `Usa la RAM global (${mGlobalRamEn[1]})`;
+        } else if (mBrowseDotEn) {
+          target = `Explorar Modrinth \u00b7 ${mBrowseDotEn[1]}`;
+        } else if (mMcSummaryEn) {
+          target = `${mMcSummaryEn[1]} ${mMcSummaryEn[1] === "1" ? "perfil" : "perfiles"} en .minecraft (${mMcSummaryEn[2]} ${mMcSummaryEn[2] === "1" ? "listo" : "listos"}) \u00b7 solo lectura`;
+        } else if (mDelPermEn) {
+          target = `\u00bfEliminar permanentemente ${mDelPermEn[1]} de ${mDelPermEn[2]}? Esta acci\u00f3n no se puede deshacer.`;
+        } else if (mBackupSavedEn) {
+          target = `Respaldo guardado: ${mBackupSavedEn[1]}`;
+        } else if (mReadyModrinthEn) {
+          target = `Listo para conectar la b\u00fasqueda e instalaci\u00f3n de ${mReadyModrinthEn[1]} desde Modrinth para esta instancia${mReadyModrinthEn[2] ? " (con selector de mundo)" : ""}.`;
+        } else if (parent && parent.classList && parent.classList.contains("mp-card-author") && /^by\s+/i.test(norm)) {
+          const rest = norm.replace(/^by\s+/i, "");
+          target = `por ${rest === "Unknown" ? "Desconocido" : rest}`;
+        }
+      }
+    }
+
+    if (target && target !== norm) {
+      _kodaOrigTextMap.set(node, lang === "en" ? { es: norm, en: target } : { es: target, en: norm });
+      const next = raw.replace(trimmed, target);
+      if (next !== raw) node.nodeValue = next;
+    }
+  }
+
+  document.querySelectorAll("input[placeholder], textarea[placeholder]").forEach((el) => {
+    const ph = el.getAttribute("placeholder");
+    if (!ph) return;
+    const rec = _kodaOrigPhMap.get(el);
+    let targetPh = null;
+    if (rec && lang === "es" && rec.en === ph) {
+      targetPh = rec.es;
+    } else if (rec && lang === "en" && rec.es === ph) {
+      targetPh = rec.en;
+    } else if (lang === "en") {
+      const mPh = ph.match(/^Buscar modpacks\s*\(ej[.:]?\s*(.+)\)$/i);
+      const mEj = ph.match(/^Ej\.?\s+(.+)$/i);
+      if (mPh) targetPh = `Search modpacks (e.g., ${mPh[1]})`;
+      else if (ph === "Buscar modpacks...") targetPh = "Search modpacks...";
+      else if (mEj) targetPh = `e.g., ${mEj[1]}`;
+    } else if (lang === "es") {
+      const mPhEn = ph.match(/^Search modpacks\s*\(e\.g\.[,:]?\s*(.+)\)$/i);
+      const mEgEn = ph.match(/^e\.g\.[,:]?\s+(.+)$/i);
+      if (mPhEn) targetPh = `Buscar modpacks (ej: ${mPhEn[1]})`;
+      else if (ph === "Search modpacks...") targetPh = "Buscar modpacks...";
+      else if (mEgEn) targetPh = `Ej. ${mEgEn[1]}`;
+    }
+    if (targetPh && targetPh !== ph) {
+      _kodaOrigPhMap.set(el, lang === "en" ? { es: ph, en: targetPh } : { es: targetPh, en: ph });
+      el.setAttribute("placeholder", targetPh);
+    }
+  });
+
+  document.querySelectorAll("[title]").forEach((el) => {
+    const ttl = el.getAttribute("title");
+    if (!ttl) return;
+    const norm = ttl.trim().replace(/\s+/g, " ");
+    const rec = _kodaOrigTitleMap.get(el);
+    let targetTtl = null;
+    if (rec && lang === "es" && rec.en === norm) {
+      targetTtl = rec.es;
+    } else if (rec && lang === "en" && rec.es === norm) {
+      targetTtl = rec.en;
+    } else if (rev[norm]) {
+      targetTtl = rev[norm];
+    } else if (lang === "en" && _kodaColorEsToEn[norm]) {
+      targetTtl = _kodaColorEsToEn[norm];
+    }
+    if (targetTtl && targetTtl !== norm) {
+      _kodaOrigTitleMap.set(el, lang === "en" ? { es: norm, en: targetTtl } : { es: targetTtl, en: norm });
+      el.setAttribute("title", targetTtl);
+    }
+  });
+}
+
+const _origApplyI18n = typeof applyI18n === "function" ? applyI18n : null;
+applyI18n = function () {
+  const obs = window._kodaI18nObserver;
+  if (obs) obs.disconnect();
+  try {
+    if (_origApplyI18n) _origApplyI18n();
+    _kodaTranslateDomTexts();
+  } finally {
+    if (obs && document.body) {
+      obs.takeRecords();
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["title"] });
+    }
+  }
+};
+
+function _kodaStartI18nObserver() {
+  if (window._kodaI18nObserver || !document.body) return;
+  const cfg = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["title"] };
+  window._kodaI18nObserver = new MutationObserver(() => {
+    if (window._kodaI18nBusy) return;
+    window._kodaI18nBusy = true;
+    window._kodaI18nObserver.disconnect();
+    try {
+      _kodaTranslateDomTexts();
+    } finally {
+      window._kodaI18nObserver.takeRecords();
+      window._kodaI18nObserver.observe(document.body, cfg);
+      window._kodaI18nBusy = false;
+    }
+  });
+  window._kodaI18nObserver.observe(document.body, cfg);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", _kodaStartI18nObserver);
+} else {
+  _kodaStartI18nObserver();
+}

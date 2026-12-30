@@ -805,6 +805,7 @@ class WebBridge:
             "profile_source": str(self._settings.get("profile_source") or "minecraft"),
             "last_mc_profile_id": str(self._settings.get("last_mc_profile_id") or ""),
             "max_memory_mb": int(self._settings.get("max_memory_mb") or 4096),
+            "language": str(self._settings.get("language") or "auto"),
             "resolution": str(self._settings.get("resolution") or "1280x720"),
             "show_snapshots": bool(self._settings.get("show_snapshots", False)),
             "use_profile_dir": bool(self._settings.get("use_profile_dir", True)),
@@ -1107,6 +1108,11 @@ class WebBridge:
             self._settings.set("resolution", str(patch["resolution"]), auto_save=False)
         if "show_snapshots" in patch:
             self._settings.set("show_snapshots", bool(patch["show_snapshots"]), auto_save=False)
+        if "language" in patch:
+            lang = str(patch["language"] or "auto").lower()
+            if lang not in ("auto", "en", "es"):
+                lang = "auto"
+            self._settings.set("language", lang, auto_save=False)
         if "theme_mode" in patch:
             mode = "dark" if patch["theme_mode"] == "dark" else "acrylic"
             self._settings.set("theme_mode", mode, auto_save=False)
